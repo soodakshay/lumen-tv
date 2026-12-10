@@ -1,0 +1,26 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage*/
+*.log
+.DS_Store
+
+# Secrets: copy .env.example to .env and edit it locally
+.env
+.env.*
+!.env.example
+
+# Runtime data: SQLite database with your portal URL, MAC and serial
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# NUC infrastructure state and saved plans (commit the provider lock file)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json

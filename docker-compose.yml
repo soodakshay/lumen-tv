@@ -1,0 +1,14 @@
+services:
+  lumen:
+    build: .
+    container_name: lumen-tv
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      # Set this if the server is reachable from outside your home network.
+      - APP_PASSWORD=${APP_PASSWORD:-}
+      # Your timezone (sent to the portal; affects EPG times on some portals).
+      - TZ=${TZ:-UTC}
+    volumes:
+      - ./data:/data

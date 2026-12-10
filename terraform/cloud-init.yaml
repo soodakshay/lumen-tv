@@ -1,0 +1,25 @@
+#cloud-config
+hostname: lumen-tv
+manage_etc_hosts: true
+ssh_pwauth: false
+disable_root: true
+users:
+  - name: ubuntu
+    groups: [adm, sudo]
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - __SSH_PUBLIC_KEY__
+package_update: true
+packages: [curl, ca-certificates, rsync, openssl]
+swap:
+  filename: /swapfile
+  size: 1G
+  maxsize: 1G
+runcmd:
+  - [sh, -c, "curl -fsSL https://get.docker.com -o /run/install-docker && sh /run/install-docker"]
+  - [systemctl, enable, --now, docker]
+  - [sh, -c, "curl -fsSL https://tailscale.com/install.sh -o /run/install-tailscale && sh /run/install-tailscale"]
+  - [systemctl, enable, --now, tailscaled]
+  - [apt-get, clean]

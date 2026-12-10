@@ -1,0 +1,50 @@
+import fs from 'node:fs';
+import fastifyStatic from '@fastify/static';
+import Fastify, { LogController, type FastifyInstance } from 'fastify';
+import { registerAuth } from './auth.ts';
+import { config } from './config.ts';
+import './db.ts';
+import { libraryRoutes } from './routes/library.ts';
+import { playRoutes } from './routes/play.ts';
+import { portalRoutes } from './routes/portals.ts';
+import { userRoutes } from './routes/user.ts';
+
+/** Builds the Fastify app (routes, auth, static web build). Does not listen — see index.ts. */
+export async function buildApp(opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
+  const app = Fastify({
+    logger: opts.logger === false ? false : { level: process.env.LOG_LEVEL ?? 'info' },
+    bodyLimit: 1 << 20,
+    logController: new LogController({ disableRequestLogging: true }),
+  });
+
+  app.setErrorHandler((err: any, req, reply) => {
+    const code = Number(err.statusCode) || 500;
+    if (code >= 500) req.log.error(err);
+    reply.code(code).send({ error: err.message || 'Server error' });
+  });
+
+  registerAuth(app);
+  await app.register(portalRoutes);
+  await app.register(libraryRoutes);
+  await app.register(userRoutes);
+  await app.register(playRoutes);
+
+  if (fs.existsSync(config.webDist)) {
+    await app.register(fastifyStatic, {
+      root: config.webDist,
+      setHeaders(reply, filePath) {
+        reply.header('cache-control', filePath.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
+      },
+    });
+    // SPA fallback: client-side routes get index.html; API, stream and missing asset paths get a JSON 404
+    // (a stale hashed asset must 404, not return HTML with a 200).
+    app.setNotFoundHandler((req, reply) => {
+      if (req.method === 'GET' && !/^\/(api|stream|assets)\//.test(req.url)) {
+        return reply.header('cache-control', 'no-cache').sendFile('index.html');
+      }
+      reply.code(404).send({ error: 'Not found' });
+    });
+  }
+
+  return app;
+}

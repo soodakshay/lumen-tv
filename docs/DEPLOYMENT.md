@@ -1,0 +1,85 @@
+# Deployment
+
+## Docker (recommended)
+
+The image (`node:24-alpine`) includes ffmpeg and tzdata. It runs the TypeScript server directly with Node's type stripping, so there is no server build step.
+
+```bash
+docker compose up -d --build          # http://<host>:8787
+docker compose logs -f
+```
+
+`docker-compose.yml` mounts `./data` → `/data` (SQLite). Environment variables are documented in the README. Recommended:
+
+```bash
+APP_PASSWORD='…' TZ='Your/Zone' docker compose up -d --build
+```
+
+Updating: `git pull && docker compose up -d --build`. The schema is created with `CREATE TABLE IF NOT EXISTS`. If you add columns later, add a migration in `server/src/db.ts`, using `PRAGMA user_version`.
+
+## NUC VirtualBox VM (Terraform)
+
+The NUC runs Lumen TV in a separate Ubuntu VM with 1 vCPU, 1 GB RAM, 1 GB swap, and a dynamically allocated 10 GB disk. The NUC forwards SSH on `127.0.0.1:2223` and HTTP on `127.0.0.1:8787`. Tailscale Serve provides HTTPS within the tailnet. The VM starts at host boot via the VirtualBox owner's crontab.
+
+Sync the project source and `terraform/` to `~/lumen-tv` on the NUC with rsync or Git. Exclude `.env`, `data/`, `vm/`, `.terraform/`, `*.tfstate*`, and any saved plans from source syncs. Run these commands **on the NUC as the user who owns the VirtualBox VM** (no `sudo` for Terraform):
+
+```bash
+cd ~/lumen-tv/terraform
+umask 077
+export PATH="$HOME/.local/bin:$PATH"
+terraform init
+terraform plan -out=deploy.tfplan
+terraform apply deploy.tfplan
+terraform output -raw https_url
+```
+
+The shell provider reads the actual VirtualBox configuration, cron entry, running Compose service and deployed source revision, and Tailscale Serve route. An initial apply adopts an existing VM at `~/lumen-tv/vm/vms/lumen-tv/lumen-tv.vbox` in place. On a fresh VM, first authorize Tailscale as the guest user with `sudo tailscale up --hostname=lumen-tv`, then re-run plan and apply to enable Serve. Connect from the NUC with `ssh -i ~/lumen-tv/vm/id_ed25519 -p 2223 ubuntu@127.0.0.1` (use the deployment's `~/lumen-tv/vm/known_hosts` as `UserKnownHostsFile`).
+
+For app updates, sync the new source and repeat plan and apply; content changes trigger a Compose rebuild in the guest. The guest keeps its application password in `~/lumen-tv/.env` and SQLite files in `~/lumen-tv/data`. Terraform uses locked local state at `~/lumen-tv/terraform/terraform.tfstate`; keep a private backup of it and of the VM disk. Terraform prevents VM destruction; guest data, SSH private keys, and Tailscale enrollment credentials are not stored in Terraform state. Shut the guest down cleanly before applying CPU, RAM, or disk growth changes. The deployment expects the VM's loopback forwarding and attached disks to match the configuration; investigate unexpected changes before applying.
+
+## Bare metal
+
+Requires Node ≥ 24 (for `node:sqlite` and native TypeScript execution) and ffmpeg.
+
+```bash
+npm ci && npm run build && npm start
+```
+
+To keep it running, use a launchd plist on macOS, a systemd unit on Linux, or pm2. Example systemd unit:
+
+```ini
+[Service]
+WorkingDirectory=/opt/lumen-tv
+Environment=PORT=8787 DATA_DIR=/var/lib/lumen APP_PASSWORD=change-me
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning server/src/index.ts
+Restart=always
+```
+
+## iPhone / iPad
+
+1. Open `http://<server>:8787` in Safari.
+2. Share → **Add to Home Screen**. The app then runs standalone and full screen (manifest + `apple-mobile-web-app-capable`).
+3. Video uses Safari's native HLS player, so AirPlay, Picture-in-Picture and lock-screen controls work.
+4. Live TS channels need ffmpeg on the server. The Settings page shows whether ffmpeg is available.
+
+## Remote access & security
+
+- The safest option is a private overlay network such as Tailscale or WireGuard. The app stays off the public internet, and the iPhone reaches it from anywhere.
+- If you expose it publicly:
+  - Set `APP_PASSWORD`.
+  - Put a TLS reverse proxy in front: Caddy, Traefik, or nginx. The login cookie is `HttpOnly; SameSite=Lax`. Add `Secure` at the proxy, or extend `auth.ts`, if you serve HTTPS only.
+  - Proxy `/stream/*` without buffering, and allow long responses.
+- Portal credentials, including the optional portal login password, are stored unencrypted in `data/lumen.db`. Protect the data directory.
+- `/api/img` fetches arbitrary http(s) image URLs. It sits behind the password gate when one is set.
+- Streaming goes through the server: each viewer's bandwidth passes through it once. ffmpeg remux copies the video and only re-encodes the audio to AAC, so CPU use is low.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+| --- | --- |
+| "Portal refused this device (HTTP 403)" | The MAC isn't registered or is blocked, or the portal URL is wrong. |
+| "Could not connect to portal (… 404)" | Wrong URL or path. Try the URL exactly as the provider gave it, including `/c/`. |
+| Channels play on desktop but not iPhone | ffmpeg is missing, so TS streams can't be remuxed. |
+| HEVC channels show black or no video on iPhone | Lumen copies HEVC into TS segments, which Safari rejects. See the roadmap. |
+| Stream stops when someone else watches | The provider allows one stream per MAC. |
+| EPG times off by hours | Set the portal Timezone field, or `TZ` in Docker. |

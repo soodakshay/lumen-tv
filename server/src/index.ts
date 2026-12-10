@@ -1,0 +1,23 @@
+// Process entry point: listen, background jobs, signal handling. All logic lives in app.ts and friends.
+// Excluded from unit-test coverage (it only wires the process); exercised by `npm start` / Docker.
+import { buildApp } from './app.ts';
+import { config } from './config.ts';
+import { hasFfmpeg, stopAllSessions } from './stream.ts';
+import { startScheduler } from './sync.ts';
+
+const app = await buildApp();
+
+const shutdown = () => {
+  stopAllSessions();
+  app.close().finally(() => process.exit(0));
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
+await app.listen({ port: config.port, host: config.host });
+app.log.info(`data: ${config.dataDir}`);
+if (!(await hasFfmpeg())) {
+  app.log.warn('ffmpeg not found — MPEG-TS live streams will not play on iPhone/Safari. Install ffmpeg or use Docker.');
+}
+if (!config.appPassword) app.log.warn('APP_PASSWORD not set — anyone who can reach this server can use it.');
+startScheduler();

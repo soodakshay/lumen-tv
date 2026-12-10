@@ -1,0 +1,133 @@
+export interface SyncState {
+  running: boolean;
+  stage: string;
+  progress: number | null;
+  error: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+export interface Portal {
+  id: number;
+  name: string;
+  url: string;
+  mac: string;
+  serial: string | null;
+  device_id: string | null;
+  device_id2: string | null;
+  signature: string | null;
+  login: string | null;
+  timezone: string | null;
+  api_url: string | null;
+  stb_model: string | null;
+  detected_model: string | null;
+  expiry: string | null;
+  last_sync_at: number | null;
+  last_epg_at: number | null;
+  has_password: boolean;
+  sync: SyncState;
+}
+
+export interface Category {
+  id: string;
+  title: string;
+  hidden: number;
+  censored: number;
+  count: number | null;
+}
+
+export interface Channel {
+  id: string;
+  number: number | null;
+  name: string;
+  logo: string | null;
+  genre_id: string | null;
+  archive: number;
+  archive_hours: number | null;
+  now_title: string | null;
+  now_start: number | null;
+  now_stop: number | null;
+}
+
+export interface Program {
+  channel_id?: string;
+  start: number;
+  stop: number;
+  title: string | null;
+  descr: string | null;
+  program_id: string | null;
+}
+
+export type VodKind = 'vod' | 'series';
+
+export interface VodItem {
+  id: string;
+  category_id?: string;
+  name: string;
+  o_name?: string | null;
+  year?: string | null;
+  rating?: string | null;
+  poster: string | null;
+  duration?: string | null;
+  genres?: string | null;
+  extra?: string | null;
+  description?: string | null;
+  director?: string | null;
+  actors?: string | null;
+}
+
+export interface Episode {
+  num: number;
+  name: string;
+  cmd: string;
+  /** Set on portals that list files per episode (play by id when cmd is empty). */
+  id?: string;
+}
+
+export interface Season {
+  id: string;
+  name: string;
+  episodes: Episode[];
+}
+
+export interface PlayResult {
+  sessionId: string;
+  url: string;
+  type: 'hls' | 'file' | 'ts';
+  offset: number;
+  seek: number;
+}
+
+export type PlayRequest =
+  | { kind: 'live'; id: string }
+  | { kind: 'catchup'; channelId: string; programId: string }
+  | { kind: 'vod'; id: string; start?: number }
+  | {
+      kind: 'episode';
+      seriesKind: VodKind;
+      seriesId: string;
+      cmd?: string;
+      episode: number;
+      seasonId?: string;
+      episodeId?: string;
+      start?: number;
+    };
+
+export interface HistoryEntry {
+  kind: string;
+  id: string;
+  name: string | null;
+  poster: string | null;
+  data: string | null;
+  position: number;
+  duration: number;
+  watched_at: number;
+}
+
+export interface Favorite {
+  kind: string;
+  id: string;
+  name: string | null;
+  poster: string | null;
+  data: string | null;
+}
