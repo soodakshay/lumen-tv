@@ -1,6 +1,9 @@
 import type { FastifyInstance } from 'fastify';
+import { LANGUAGES } from '../tracks.ts';
 import { dropClient, getClient } from '../clients.ts';
 import { allSettings, getPortal, setSetting, sql, type PortalRow } from '../db.ts';
+import { AUTO_DELETE_DAYS } from '../cleanup.ts';
+import { MAX_CONCURRENT_DOWNLOADS, pump } from '../downloads.ts';
 import { HttpError, intParam } from '../http.ts';
 import { identity, normalizeMac, normalizeUrl, StalkerClient } from '../stalker.ts';
 import { getSyncState, startSync, syncEpg } from '../sync.ts';
@@ -63,6 +66,39 @@ export async function portalRoutes(app: FastifyInstance) {
       const h = Number(body.epgHours);
       if (!Number.isFinite(h) || h < 3 || h > 168) throw new HttpError(400, 'epgHours must be between 3 and 168');
       setSetting('epgHours', Math.round(h));
+    }
+    if (body.downloadWindow !== undefined) {
+      const w = body.downloadWindow as { start?: unknown; end?: unknown } | null;
+      const ok = (h: unknown) => Number.isInteger(h) && (h as number) >= 0 && (h as number) <= 23;
+      if (w !== null && !(w && ok(w.start) && ok(w.end) && w.start !== w.end)) {
+        throw new HttpError(400, 'downloadWindow must be null or {start, end}: different hours 0–23');
+      }
+      setSetting('downloadWindow', w && { start: w.start, end: w.end });
+      pump();
+    }
+    if (body.downloadConcurrency !== undefined) {
+      const n = Number(body.downloadConcurrency);
+      if (!Number.isInteger(n) || n < 1 || n > MAX_CONCURRENT_DOWNLOADS) {
+        throw new HttpError(400, `downloadConcurrency must be 1–${MAX_CONCURRENT_DOWNLOADS}`);
+      }
+      setSetting('downloadConcurrency', n);
+      pump(); // start more queued downloads right away when the limit went up
+    }
+    if (body.deleteAfterSaveOffline !== undefined) {
+      if (typeof body.deleteAfterSaveOffline !== 'boolean') throw new HttpError(400, 'deleteAfterSaveOffline must be true or false');
+      setSetting('deleteAfterSaveOffline', body.deleteAfterSaveOffline);
+    }
+    if (body.audioLanguage !== undefined) {
+      if (body.audioLanguage !== '' && !Object.hasOwn(LANGUAGES, body.audioLanguage as string)) {
+        throw new HttpError(400, `audioLanguage must be '' or one of ${Object.keys(LANGUAGES).join(', ')}`);
+      }
+      setSetting('audioLanguage', body.audioLanguage);
+    }
+    if (body.autoDeleteWatchedDays !== undefined) {
+      if (!AUTO_DELETE_DAYS.includes(body.autoDeleteWatchedDays as number)) {
+        throw new HttpError(400, `autoDeleteWatchedDays must be one of ${AUTO_DELETE_DAYS.join(', ')}`);
+      }
+      setSetting('autoDeleteWatchedDays', body.autoDeleteWatchedDays);
     }
     return allSettings();
   });

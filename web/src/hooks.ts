@@ -86,6 +86,7 @@ export function useHistory(pid: number, kind: 'vod' | 'episode' | 'live', prefix
     queryKey: ['history', pid, kind, prefix ?? ''],
     queryFn: () =>
       api<HistoryEntry[]>(`/api/p/${pid}/history?kind=${kind}${prefix ? `&prefix=${encodeURIComponent(prefix)}` : ''}`),
+    enabled: pid > 0,
   });
 }
 

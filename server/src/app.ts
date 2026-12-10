@@ -4,6 +4,9 @@ import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import { registerAuth } from './auth.ts';
 import { config } from './config.ts';
 import './db.ts';
+import { downloadRoutes } from './routes/downloads.ts';
+import { captionRoutes } from './routes/captions.ts';
+import { followRoutes } from './routes/follows.ts';
 import { libraryRoutes } from './routes/library.ts';
 import { playRoutes } from './routes/play.ts';
 import { portalRoutes } from './routes/portals.ts';
@@ -23,11 +26,22 @@ export async function buildApp(opts: { logger?: boolean } = {}): Promise<Fastify
     reply.code(code).send({ error: err.message || 'Server error' });
   });
 
+  // No framing by other sites (clickjacking), no content sniffing, and no full URLs in Referer headers.
+  app.addHook('onSend', async (_req, reply) => {
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('x-frame-options', 'DENY');
+    reply.header('content-security-policy', "frame-ancestors 'none'");
+    reply.header('referrer-policy', 'same-origin');
+  });
+
   registerAuth(app);
   await app.register(portalRoutes);
   await app.register(libraryRoutes);
   await app.register(userRoutes);
   await app.register(playRoutes);
+  await app.register(downloadRoutes);
+  await app.register(followRoutes);
+  await app.register(captionRoutes);
 
   if (fs.existsSync(config.webDist)) {
     await app.register(fastifyStatic, {

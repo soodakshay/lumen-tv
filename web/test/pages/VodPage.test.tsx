@@ -2,7 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { VodDetail, VodPage } from '../../src/pages/VodPage';
 import type { HistoryEntry, Season, VodItem } from '../../src/types';
-import { makePortal, mockApi, newQueryClient, renderWithProviders, reply, type ApiCall } from '../utils';
+import { offline } from '../../src/offline';
+import { makeDownload, makePortal, mockApi, newQueryClient, renderWithProviders, reply, type ApiCall } from '../utils';
 
 const source = { sessionId: 's1', url: '/stream/m.mp4', type: 'file', offset: 0, seek: 0 };
 
@@ -70,6 +71,7 @@ function routes(over: Record<string, unknown> = {}) {
     'GET /api/p/1/history': [],
     'PUT /api/p/1/history': { ok: true },
     'POST /api/p/1/play': source,
+    'GET /api/downloads': { items: [], freeBytes: null },
     ...over,
   };
 }
@@ -83,6 +85,7 @@ describe('VodPage', () => {
   test('opens the first visible category and pages through it as the grid scrolls', async () => {
     const all = Array.from({ length: 120 }, (_, i) => movie(i));
     all[0] = movie(0, { rating: '7.5', year: '1999' });
+    all[1] = movie(1, { rating: '0' }); // unrated: no badge
     const calls = mockApi(
       routes({
         'GET /api/p/1/vod/items': (c: ApiCall) => {
@@ -100,6 +103,7 @@ describe('VodPage', () => {
     ]);
     expect(posters()).toHaveLength(120);
     expect(screen.getByText('★ 7.5')).toBeInTheDocument();
+    expect(screen.queryByText('★ 0')).toBeNull();
     expect(screen.getByText('1999')).toHaveClass('poster-year');
     expect(screen.queryByText('Hidden')).not.toBeInTheDocument();
     expect(document.querySelector('.group.active')!.textContent).toContain('Action');
@@ -321,6 +325,65 @@ describe('VodDetail', () => {
     expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/p/1/favorites/vod/m5')).toBe(true);
   });
 
+  describe('downloads', () => {
+    afterEach(() => offline.reload());
+
+    test('Download queues the movie on the server and shows its progress', async () => {
+      let items: unknown[] = [];
+      const { calls } = renderDetail('vod', movie(7), {
+        'GET /api/p/1/vod/items/m7': movie(7, { year: '1999', genres: 'Drama', poster: 'p7.jpg' }),
+        'GET /api/downloads': () => ({ items, freeBytes: 1e10 }),
+        'POST /api/p/1/downloads': () => {
+          items = [makeDownload({ itemId: 'm7', status: 'downloading', progress: 0.45 })];
+          return items[0];
+        },
+      });
+      await screen.findByText('1999 · Drama');
+      fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+      expect(await screen.findByRole('button', { name: 'Downloading 45%' })).toBeDisabled();
+      expect(calls.find((c) => c.method === 'POST' && c.path === '/api/p/1/downloads')!.body).toEqual({
+        request: { kind: 'vod', id: 'm7' },
+        itemId: 'm7',
+        title: 'Movie 7',
+        subtitle: '1999 · Drama',
+        poster: 'p7.jpg',
+      });
+    });
+
+    test('a failed Download shows why', async () => {
+      renderDetail('vod', movie(7), {
+        'GET /api/p/1/vod/items/m7': movie(7),
+        'POST /api/p/1/downloads': reply(500, { error: 'Disk full' }),
+      });
+      fireEvent.click(await screen.findByRole('button', { name: 'Download' }));
+      expect(await screen.findByText('Disk full')).toBeInTheDocument();
+    });
+
+    test('a downloaded movie plays from the server file, without asking the portal', async () => {
+      const { calls } = renderDetail('vod', movie(1), {
+        'GET /api/p/1/vod/items/m1': movie(1),
+        'GET /api/downloads': { items: [makeDownload()], freeBytes: null },
+      });
+      expect(await screen.findByRole('button', { name: 'Downloaded' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+      await waitFor(() => expect(document.querySelector('video')!.getAttribute('src')).toBe('/api/downloads/d1/file'));
+      expect(plays(calls)).toEqual([]);
+    });
+
+    test('a copy on this device plays offline', async () => {
+      const { status: _s, progress: _p, error: _e, ...copy } = makeDownload();
+      localStorage.setItem('lumen.offline', JSON.stringify([{ ...copy, savedAt: 1 }]));
+      offline.reload();
+      const url = vi.spyOn(offline, 'url').mockResolvedValue('blob:local-1');
+      renderDetail('vod', movie(1), { 'GET /api/p/1/vod/items/m1': movie(1) });
+      expect(await screen.findByRole('button', { name: 'Saved offline' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+      await waitFor(() => expect(document.querySelector('video')!.getAttribute('src')).toBe('blob:local-1'));
+      expect(url).toHaveBeenCalledWith('d1');
+      url.mockRestore();
+    });
+  });
+
   describe('episodes', () => {
     const seasons: Season[] = [
       {
@@ -396,6 +459,141 @@ describe('VodDetail', () => {
       );
       expect(await screen.findByText('Pilot')).toBeInTheDocument();
       expect(document.querySelector('.season-tabs')).toBeNull();
+    });
+
+    test('episode rows download and play their file', async () => {
+      let items = [makeDownload({ id: 'e2', kind: 'episode', itemId: 's1:1:2' })];
+      const { calls } = renderDetail(
+        'series',
+        { id: 's1', name: 'Show', poster: null },
+        episodeRoutes([], {
+          'GET /api/p/1/series/items/s1/seasons': [seasons[0]],
+          'GET /api/downloads': () => ({ items, freeBytes: null }),
+          'POST /api/p/1/downloads': (c: ApiCall) => {
+            items = [...items, makeDownload({ id: 'e1', kind: 'episode', itemId: c.body.itemId, status: 'queued' })];
+            return items.at(-1);
+          },
+        }),
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Download: Season 1 · Pilot' }));
+      expect(await screen.findByRole('button', { name: 'Queued: Season 1 · Pilot' })).toBeDisabled();
+      expect(calls.find((c) => c.method === 'POST' && c.path === '/api/p/1/downloads')!.body).toEqual({
+        request: { kind: 'episode', seriesKind: 'series', seriesId: 's1', cmd: 'c11', episode: 1, seasonId: '1' },
+        itemId: 's1:1:1',
+        title: 'Show',
+        subtitle: 'Season 1 · Pilot',
+        poster: 'show.jpg',
+        data: { seriesId: 's1', seriesKind: 'series', seriesName: 'Show', seasonName: 'Season 1', episode: 1, episodeName: 'Pilot', cmd: 'c11', seasonId: '1' },
+      });
+
+      // Pilot was also saved on this device earlier? Not here; Episode 2 is on the server.
+      expect(screen.getByRole('button', { name: 'Downloaded: Season 1 · Second' })).toBeDisabled();
+      fireEvent.click(screen.getByText('Second').closest('button')!);
+      await waitFor(() => expect(document.querySelector('video')!.getAttribute('src')).toBe('/api/downloads/e2/file'));
+      expect(plays(calls)).toEqual([]);
+    });
+
+    test('Download season queues the missing and failed episodes, after confirming', async () => {
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+      const { status: _s, progress: _p, error: _e, ...copy } = makeDownload({ id: 'dev', kind: 'episode', itemId: 's1:2:3' });
+      localStorage.setItem('lumen.offline', JSON.stringify([{ ...copy, savedAt: 1 }]));
+      offline.reload();
+      let items = [
+        makeDownload({ id: 'a', kind: 'episode', itemId: 's1:2:1' }),
+        makeDownload({ id: 'b', kind: 'episode', itemId: 's1:2:2', status: 'failed', error: 'x' }),
+      ];
+      const { calls } = renderDetail(
+        'series',
+        { id: 's1', name: 'Show', poster: null },
+        episodeRoutes([hist({ kind: 'episode', id: 's1:2:1' })], {
+          'GET /api/downloads': () => ({ items, freeBytes: null }),
+          'POST /api/p/1/downloads': (c: ApiCall) => {
+            items = items.map((d) => (d.itemId === c.body.itemId ? { ...d, status: 'queued' as const } : d));
+            return { ok: true };
+          },
+        }),
+      );
+      // Season 2: E1 on the server, E2 failed, E3 on this device → only E2 to add.
+      const btn = await screen.findByRole('button', { name: 'Download 1 more' });
+      fireEvent.click(btn);
+      expect(confirm).toHaveBeenLastCalledWith("Download 1 episode of Season 2? They're queued on the server.");
+      expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0); // declined
+      fireEvent.click(btn);
+      expect(await screen.findByRole('button', { name: 'Season downloaded' })).toBeDisabled();
+      expect(calls.filter((c) => c.method === 'POST').map((c) => c.body.itemId)).toEqual(['s1:2:2']);
+
+      fireEvent.click(screen.getByText('Season 1'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Download season (2)' }));
+      expect(confirm).toHaveBeenLastCalledWith("Download 2 episodes of Season 1? They're queued on the server.");
+      await waitFor(() => expect(calls.filter((c) => c.method === 'POST').map((c) => c.body.itemId)).toEqual(['s1:2:2', 's1:1:1', 's1:1:2']));
+      expect(calls.filter((c) => c.method === 'POST').at(-1)!.body).toMatchObject({ subtitle: 'Season 1 · Second', request: { cmd: 'c12', episode: 2 } });
+      confirm.mockRestore();
+      localStorage.clear();
+      offline.reload();
+    });
+
+    test('Auto-download new episodes: follow and unfollow the show (errors shown)', async () => {
+      let follows: unknown[] = [];
+      let fail = false;
+      const { calls } = renderDetail(
+        'series',
+        { id: 's1', name: 'Show', poster: 'show.jpg' },
+        episodeRoutes([], {
+          'GET /api/follows': () => follows,
+          'POST /api/p/1/follows': (c: ApiCall) => {
+            if (fail) return reply(404, { error: 'Item not found' });
+            follows = [{ portalId: 1, kind: 'series', seriesId: 's1', title: c.body.title, poster: null, episodes: 5, createdAt: 1, checkedAt: 1, error: null }];
+            return follows[0];
+          },
+          'DELETE /api/p/1/follows/series/s1': () => {
+            follows = [];
+            return { ok: true };
+          },
+        }),
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Auto-download new episodes' }));
+      const on = await screen.findByRole('button', { name: '✓ Auto-downloading new episodes' });
+      expect(on).toHaveAttribute('aria-pressed', 'true');
+      expect(calls.find((c) => c.method === 'POST' && c.path === '/api/p/1/follows')!.body).toEqual({ kind: 'series', seriesId: 's1', title: 'Show', poster: 'show.jpg' });
+      fireEvent.click(on);
+      const off = await screen.findByRole('button', { name: 'Auto-download new episodes' });
+      fail = true;
+      fireEvent.click(off);
+      expect(await screen.findByText('Item not found')).toBeInTheDocument();
+    });
+
+    test('Download season stops at an error and says how many were queued', async () => {
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      let failAt = 2;
+      let n = 0;
+      renderDetail(
+        'series',
+        { id: 's1', name: 'Show', poster: null },
+        episodeRoutes([], {
+          'GET /api/downloads': { items: [], freeBytes: null },
+          'POST /api/p/1/downloads': () => (++n === failAt ? reply(507, { error: 'Not enough free space' }) : { ok: true }),
+        }),
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Download season (2)' }));
+      expect(await screen.findByText('Queued 1, then stopped: Not enough free space')).toBeInTheDocument();
+      [n, failAt] = [0, 1]; // now the very first one fails
+      fireEvent.click(screen.getByRole('button', { name: 'Download season (2)' }));
+      expect(await screen.findByText('Not enough free space')).toBeInTheDocument();
+      vi.restoreAllMocks();
+    });
+
+    test('an episode saved on this device plays from it', async () => {
+      const { status: _s, progress: _p, error: _e, ...copy } = makeDownload({ id: 'e1', kind: 'episode', itemId: 's1:1:1' });
+      localStorage.setItem('lumen.offline', JSON.stringify([{ ...copy, savedAt: 1 }]));
+      offline.reload();
+      const url = vi.spyOn(offline, 'url').mockResolvedValue('blob:ep1');
+      renderDetail('series', { id: 's1', name: 'Show', poster: null }, episodeRoutes([], { 'GET /api/p/1/series/items/s1/seasons': [seasons[0]] }));
+      expect(await screen.findByRole('button', { name: 'Saved offline: Season 1 · Pilot' })).toBeDisabled();
+      fireEvent.click(screen.getByText('Pilot').closest('button')!);
+      await waitFor(() => expect(document.querySelector('video')!.getAttribute('src')).toBe('blob:ep1'));
+      url.mockRestore();
+      localStorage.clear();
+      offline.reload();
     });
 
     test('a movie flagged as a series shows episodes (series list or isSeries flag)', async () => {

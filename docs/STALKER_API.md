@@ -65,6 +65,8 @@ Item fields used: `id`, `name`, `o_name`, `description`, `year`, `rating_imdb` (
 
 Two series layouts exist: (1) a VOD item with a `series` array → one season, episodes play via `vod.create_link&series=N`; (2) dedicated `type=series` with seasons as above. Both are normalized by `GET /api/p/:pid/:kind/items/:id/seasons`.
 
+**has_files portals** (seen in the wild): movies and episodes have no usable `cmd`. List the files with `vod.get_ordered_list&movie_id=<id>&season_id=<season or 0>&episode_id=<episode id or 0>` (each file has `id`, `quality`, `languages`, and a tokenless `cmd` URL that answers 403), then call `vod.create_link&cmd=/media/file_<fileId>.mpg`. For an episode, also send `series=<episode number>`. Without it the portal returns the series' **first episode** (with a different audio track) whatever file id you ask for.
+
 ## Quirks & tips
 
 - `max_page_items` is commonly 14; big catalogs mean many requests → lazy per-category sync.

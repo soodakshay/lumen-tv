@@ -19,7 +19,9 @@ import { Readable } from 'node:stream';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { touchClient } from './clients.ts';
 import { config } from './config.ts';
+import { ffmpegError } from './downloads.ts';
 import { fetchFollow, HttpError, sleep } from './http.ts';
+import { parseAudioTracks, preferredTrack, type AudioTrack } from './tracks.ts';
 
 type Mode = 'hls' | 'file' | 'remux' | 'ts';
 
@@ -38,6 +40,15 @@ interface Session {
   error: string | null;
   /** Origins this session may fetch via /r (the upstream plus hosts referenced by its playlists). */
   origins: Set<string>;
+  /**
+   * remux: the audio stream to convert (default: the first). With a preferred language and no explicit choice,
+   * ffmpeg restarts once on that language's stream as soon as it has listed the input (before any playlist is served:
+   * ffmpeg can't map "this language, else the first" itself).
+   */
+  audio?: number;
+  language?: string;
+  /** remux: the input's audio streams, once ffmpeg has printed them. */
+  tracks: AudioTrack[] | null;
 }
 
 export interface PlayResult {
@@ -83,6 +94,10 @@ export async function createSession(opts: {
   headers: Record<string, string>;
   live: boolean;
   start?: number;
+  /** Audio stream to play (index among the input's audio streams); remux only. */
+  audio?: number;
+  /** Preferred audio language (a LANGUAGES key); remux puts that stream first. */
+  language?: string;
 }): Promise<PlayResult> {
   for (const s of sessions.values()) if (s.portalId === opts.portalId) endSession(s);
 
@@ -100,6 +115,9 @@ export async function createSession(opts: {
     ended: false,
     error: null,
     origins: new Set([new URL(opts.upstream).origin]),
+    audio: opts.audio,
+    language: opts.language,
+    tracks: null,
   };
   sessions.set(s.id, s);
   if (mode === 'remux') startFfmpeg(s);
@@ -125,7 +143,8 @@ function startFfmpeg(s: Session) {
     .join('');
   const args = [
     '-hide_banner',
-    '-loglevel', 'error',
+    '-loglevel', 'info', // the input's stream listing gives the audio tracks
+    '-nostats',
     '-reconnect', '1',
     '-reconnect_streamed', '1',
     '-reconnect_delay_max', '5',
@@ -135,7 +154,7 @@ function startFfmpeg(s: Session) {
     ...(s.start ? ['-ss', String(s.start)] : []),
     '-i', s.upstream,
     '-map', '0:v:0?',
-    '-map', '0:a:0?',
+    '-map', `0:a:${s.audio ?? 0}?`,
     '-c:v', 'copy',
     '-c:a', 'aac',
     '-b:a', '192k',
@@ -150,25 +169,44 @@ function startFfmpeg(s: Session) {
   ];
   const proc = spawn(config.ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   s.proc = proc;
+  const restartOnPreferred = () => {
+    const idx = s.language && s.audio === undefined ? preferredTrack(s.tracks!, s.language) : null;
+    s.audio ??= idx ?? 0;
+    if (!idx) return;
+    proc.kill('SIGKILL');
+    removeDir(s.dir!);
+    startFfmpeg(s);
+  };
   let stderr = '';
+  let head = ''; // the start of stderr, until the input listing is complete
   proc.stderr!.on('data', (d) => {
-    stderr = (stderr + d.toString()).slice(-2000);
+    const text = d.toString();
+    stderr = (stderr + text).slice(-2000);
+    if (!s.tracks && head.length < 200_000) {
+      head += text;
+      s.tracks = parseAudioTracks(head);
+      if (s.tracks) restartOnPreferred();
+    }
   });
   proc.on('error', (err) => {
     s.error = err.message;
     s.ended = true;
   });
   proc.on('exit', (code) => {
+    if (s.proc !== proc) return; // replaced (preferred audio)
     s.ended = true;
-    if (code && !s.error) s.error = stderr.trim().split('\n').slice(-2).join(' ') || `ffmpeg exited with ${code}`;
+    // Sent to the player (stream URLs need no login): never with the provider link, which carries the access token.
+    if (code && !s.error) s.error = ffmpegError(stderr.trim().split('\n').slice(-2).join(' ')) || `ffmpeg exited with ${code}`;
   });
 }
+
+const removeDir = (dir: string) => fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
 
 function endSession(s: Session) {
   sessions.delete(s.id);
   s.ended = true;
   if (s.proc && s.proc.exitCode === null) s.proc.kill('SIGKILL');
-  if (s.dir) fsp.rm(s.dir, { recursive: true, force: true }).catch(() => {});
+  if (s.dir) removeDir(s.dir);
 }
 
 export function stopAllSessions() {
@@ -185,6 +223,31 @@ export function cleanupTick(now = Date.now()) {
 }
 
 setInterval(cleanupTick, 15_000).unref();
+
+/**
+ * Where live captions can read this session's audio without a second provider stream: the local remux
+ * playlist, or the provider's VOD URL (same link and headers the player uses). Null for live TV.
+ */
+export function captionInput(id: string): { input: string; headers: Record<string, string> } | null {
+  const s = sessions.get(id);
+  if (!s || s.live) return null; // live sessions include every 'ts' one
+  if (s.mode === 'remux') return { input: path.join(s.dir!, 'index.m3u8'), headers: {} };
+  return { input: s.upstream, headers: s.headers };
+}
+
+/**
+ * The audio tracks of a play session. Only server-converted (remux) streams list them; the player reads
+ * the others' tracks itself (`native: true`). `selected` is the track playing (null when unknown).
+ */
+export async function sessionTracks(id: string, timeoutMs = 20_000): Promise<{ native: boolean; audio: AudioTrack[]; selected: number | null }> {
+  const s = getSession(id);
+  if (s.mode !== 'remux') return { native: true, audio: [], selected: null };
+  const t0 = Date.now();
+  while (!s.tracks && !s.ended && Date.now() - t0 < timeoutMs) await sleep(100);
+  const audio = s.tracks ?? [];
+  const selected = audio.length ? s.audio! : null;
+  return { native: false, audio, selected };
+}
 
 function getSession(id: string): Session {
   const s = sessions.get(id);
@@ -234,8 +297,24 @@ async function upstreamFetch(s: Session, url: string, req: FastifyRequest, range
   }
 }
 
+/**
+ * Retry delays for a stream's first playlist. Right after create_link, some providers answer 404
+ * (or 5xx) for a few seconds, typically while the previous stream on the same MAC is still
+ * counted as active. Safari would report that as "format not supported". Tests set [].
+ */
+/** listingWaitMs: how long a remux playlist request waits for ffmpeg's input listing (preferred audio). */
+export const streamTiming = { firstPlaylistRetryMs: [1000, 2000, 3000], listingWaitMs: 25_000 };
+
 async function sendPlaylistOrBody(s: Session, url: string, req: FastifyRequest, reply: FastifyReply) {
-  const res = await upstreamFetch(s, url, req, true);
+  let res = await upstreamFetch(s, url, req, true);
+  if (url === s.upstream) {
+    for (const ms of streamTiming.firstPlaylistRetryMs) {
+      if (res.status !== 404 && res.status < 500) break;
+      await res.body?.cancel();
+      await sleep(ms);
+      res = await upstreamFetch(s, url, req, true);
+    }
+  }
   if (!res.ok && res.status !== 206) throw new HttpError(502, `Upstream responded HTTP ${res.status}`);
   const type = res.headers.get('content-type') ?? '';
   const isPlaylist = /mpegurl/i.test(type) || /\.m3u8?($|\?)/i.test(new URL(res.url).pathname);
@@ -280,6 +359,9 @@ export async function handleStream(req: FastifyRequest, reply: FastifyReply) {
 
   if (s.mode === 'remux') {
     if (file === 'index.m3u8') {
+      // Until ffmpeg has listed the input it may still restart on the preferred audio (in a new folder).
+      const t0 = Date.now();
+      while (s.language && !s.tracks && !s.ended && Date.now() - t0 < streamTiming.listingWaitMs) await sleep(100);
       const text = await waitForFile(s, path.join(s.dir!, 'index.m3u8'), (t) => t.includes('#EXTINF'), 25_000);
       return reply.header('content-type', 'application/vnd.apple.mpegurl').header('cache-control', 'no-cache').send(text);
     }

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { usePlayer } from '../components/PlayerOverlay';
 import { Empty, Logo, Sheet, Spinner } from '../components/ui';
+import { useDownloads } from '../downloads';
 import { fmtTime, useLocalStorage, useMediaQuery, useNow } from '../hooks';
 import { usePortal } from '../state';
 import type { Channel, Program } from '../types';
@@ -189,6 +190,73 @@ export function GuidePage() {
   );
 }
 
+/** Recordings start a minute early and end two minutes late (guide times are rarely exact). */
+export const RECORD_BEFORE_S = 60;
+export const RECORD_AFTER_S = 120;
+
+/** Record (or the recording's state) for a program that hasn't ended. */
+function RecordButton({ channel, program }: { channel: Channel; program: Program }) {
+  const { pid } = usePortal();
+  const downloads = useDownloads();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const start = program.start - RECORD_BEFORE_S;
+  const end = program.stop + RECORD_AFTER_S;
+  const existing = downloads.items.find(
+    (d) =>
+      d.kind === 'recording' &&
+      d.portalId === pid &&
+      d.status !== 'failed' &&
+      (d.request as { id?: unknown }).id === channel.id &&
+      (d.startAt ?? 0) <= Math.max(start, d.createdAt) &&
+      (d.endAt ?? 0) >= end,
+  );
+  const run = (fn: () => Promise<unknown>) => async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const record = run(() =>
+    downloads.record(pid, {
+      channelId: channel.id,
+      start,
+      end,
+      title: program.title || channel.name,
+      subtitle: `${channel.name} · ${new Date(program.start * 1000).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}, ${fmtTime(program.start)}`,
+      poster: channel.logo,
+    }),
+  );
+  return (
+    <>
+      {!existing ? (
+        <button className="btn" onClick={record} disabled={busy}>
+          <span className="rec-dot" aria-hidden="true" /> Record
+        </button>
+      ) : existing.status === 'scheduled' ? (
+        <>
+          <span className="rec-state">
+            <span className="rec-dot" aria-hidden="true" /> Recording scheduled
+          </span>
+          <button className="btn" onClick={run(() => downloads.stop(existing.id))} disabled={busy}>
+            Cancel recording
+          </button>
+        </>
+      ) : (
+        <span className="rec-state">
+          <span className="rec-dot live" aria-hidden="true" /> {existing.status === 'ready' ? 'Recorded (in Downloads)' : 'Recording now (in Downloads)'}
+        </span>
+      )}
+      {error && <div className="notice err">{error}</div>}
+    </>
+  );
+}
+
 function ProgramSheet({ channel, program, onClose, onLive }: { channel: Channel; program: Program; onClose: () => void; onLive: () => void }) {
   const player = usePlayer();
   const now = Date.now() / 1000;
@@ -235,6 +303,7 @@ function ProgramSheet({ channel, program, onClose, onLive }: { channel: Channel;
               Watch channel
             </button>
           )}
+          {!isPast && <RecordButton channel={channel} program={program} />}
         </div>
       </div>
     </Sheet>

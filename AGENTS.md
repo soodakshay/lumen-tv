@@ -43,6 +43,8 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
 3. **Web imports are extensionless.** Shared types live in `web/src/types.ts` and must match `docs/API.md`.
 4. Keep `docs/API.md` in sync whenever a route or its payload changes.
 5. Use **AGENTS.md** for agent handover. Don't create CLAUDE.md or other agent-specific copies.
+6. Add user-visible changes to **CHANGELOG.md** (under a new version or `Unreleased`), and security-relevant ones to its Security section and `SECURITY.md`.
+7. The repository is **public**: never commit `.env`, `data/`, real portal URLs, MACs, serials, passwords, tailnet names or IP addresses. Tests use example values (`00:1A:79:…`, `127.0.0.1`).
 
 ## Where things live
 
@@ -51,18 +53,27 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
   - `sql.get/all/run(query, params)`. Params can be positional arrays or `{name}` objects for `:name` placeholders; node:sqlite rejects unknown named keys, so pass exactly the keys you use.
   - `tx(fn)` runs `fn` in a transaction.
   - Schema changes: add a migration keyed on `PRAGMA user_version`. The current schema only uses `CREATE IF NOT EXISTS`.
+- Followed shows: `server/src/follows.ts` (+ `routes/follows.ts`); season loading shared with the API route: `server/src/seasons.ts`. Web: `web/src/follows.ts`, the toggle in VodPage `Episodes`, the list in DownloadsPage `Following`.
+- Downloads: `server/src/downloads.ts` (queue, ffmpeg → MP4, startup recovery) and `routes/downloads.ts` (API + Range file serving). Link resolution shared with playback: `server/src/resolve.ts`.
+- Recordings: `server/src/recordings.ts` (schedule, record in MPEG-TS pieces, join to MP4); they are rows of `downloads`. Web: Record in GuidePage `RecordButton`, rows in DownloadsPage.
+- Live captions: `server/src/captions.ts` (+ `routes/captions.ts`); web `web/src/captions.ts` (`useLiveCaptions`).
+- Audio tracks: `server/src/tracks.ts` (ffmpeg stream listing, languages); web `web/src/tracks.ts` (`useTracks`, the player's Audio & subtitles menu).
+- Freeing server space: `server/src/cleanup.ts`.
+- Auth, signed links, login limits: `server/src/auth.ts`. Security headers: `app.ts`. Image proxy allowlist: `routes/library.ts` (`/api/img`).
 - Sync logic and scheduler: `server/src/sync.ts`. Streaming/session logic: `server/src/stream.ts`. Routes: `server/src/routes/*.ts`. App assembly: `server/src/app.ts`.
 - Web:
   - pages in `web/src/pages/`
   - shared UI in `web/src/components/`
   - data hooks in `web/src/hooks.ts`
   - active portal context in `web/src/state.tsx`
-  - fullscreen player context: `usePlayer()` in `components/PlayerOverlay.tsx`
+  - fullscreen player context: `usePlayer()` in `components/PlayerOverlay.tsx` (`file:` plays a download instead of asking the portal)
+  - downloads: `web/src/downloads.ts` (server list hook), `web/src/offline.ts` (device copies in OPFS + localStorage), `offline-worker.ts`/`offline-copy.ts` (streams the MP4 to disk in a worker), `components/DownloadButton.tsx`, `pages/DownloadsPage.tsx`
+  - service worker: `web/public/sw.js` (app shell cache so the app opens offline), registered by `src/sw-register.ts` in production
 
 ## Testing quick reference (details: docs/TESTING.md)
 
 - **Server:** `server/test/helpers/mockPortal.ts` is a configurable fake portal. Mutate `portal.state.fail/responses/authFailNext/...`.
-  - `server/test/fixtures/fake-ffmpeg.mjs` fakes ffmpeg (`FAKE_FFMPEG=ok|fail|slow|...`).
+  - `server/test/fixtures/fake-ffmpeg.mjs` fakes ffmpeg (`FAKE_FFMPEG=ok|fail|slow|...`; `FAKE_FFMPEG_AUDIO` stream listing, `FAKE_FFMPEG_REC` recording pieces, `FAKE_FFMPEG_RUNS` logs every run). `fake-whisper.mjs` fakes whisper-cli.
   - Use `buildApp({ logger: false })` + `app.inject()`.
   - Each test file runs in its own process with its own temp DB.
 - **Web:** `web/test/utils.tsx`.
@@ -87,13 +98,46 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
 - **A ResizeObserver callback isn't guaranteed before first paint:** `PosterGrid` measures synchronously in `useLayoutEffect` first.
 - **Portal and stream requests go through `fetchFollow()` (http.ts), never bare `fetch`.** Real portals 302 to another host. Plain fetch then drops the `mac` cookie and the Bearer token, and the portal replies "Authentication request". The client switches to the final API URL after the handshake.
 - **STB model auto-detection** (`STB_MODELS`, `authTiming` in stalker.ts). Portals bind an account to the box model it was first used with and answer `get_profile` with "Device conflict - device_id mismatch" for any other model. The client tries the remembered `detected_model`, then the list, with a fresh handshake each time and 10s between tries. It saves the winner via the `onModel` callback (`portals.detected_model`). A user-chosen `stb_model` is used alone. The model goes into `stb_type`, `metrics.model` and `X-User-Agent`. The user's real portal is bound to MAG270.
+- **Episode files need `series=<episode number>`:** for has_files portals, `create_link cmd=/media/file_<fileId>.mpg` **without** `series` returns the show's *first* episode (with another audio track, e.g. French) whatever file id is asked for. `resolveVodFile` passes the episode number. The file's own `cmd` URL is useless (403 without a token, and create_link on it answers nothing_to_play).
+- **"Stream format not supported" on iPhone:** Safari reports a playlist that failed to load (our proxy's 502) as MEDIA_ERR_SRC_NOT_SUPPORTED. The real cause is usually the provider answering 404/5xx for a few seconds after create_link, especially when switching episodes quickly (one stream per MAC). `sendPlaylistOrBody` retries the **first** playlist on 404/5xx (`streamTiming.firstPlaylistRetryMs`, 1s/2s/3s; tests set `[]`), and the player shows **Try again**, which requests a fresh link.
 - **HTTP 429:** `raw()` backs off once (Retry-After, capped at 30s, default 10s), then fails with a clear message. Portals rate-limit after about 8 quick logins, so don't hammer real portals while debugging.
 - **Device IDs are never derived or sent unless configured** (`identity()` / `deviceIdParams()` in stalker.ts). This was a deliberate user decision. Don't reintroduce SHA256(MAC) defaults.
 - `vod_items` PK includes `category_id`: the same movie can appear in several categories, and `__search` rows hold portal search hits. Look items up by `(portal_id, kind, id) LIMIT 1`.
 - **V8 coverage quirks:** avoid `cond ? await a() : await b()` and a bare `if` right after an `await`. Both produce phantom, uncoverable branches. See docs/TESTING.md.
+- **Auth exceptions for AirPlay** (auth.ts): `/stream/*` needs no cookie (session ids are random and short-lived; creating one needs the cookie), and `/api/downloads/:id/file` accepts a signed `exp`/`sig` link (`signedFileUrl`, 12 h). The player gets the file URL from `GET /api/downloads/:id/link` and falls back to the plain URL. Don't add other cookie-free routes without the same care.
+- AirPlay/PiP buttons: `components/CastButtons.tsx` (Safari's `webkitShowPlaybackTargetPicker`, `webkitSetPresentationMode`, or the standard PiP API), in PlayerOverlay's header and LivePage's controls. The `<video>` has `x-webkit-airplay="allow"` and `autopictureinpicture`.
+- **Security (see SECURITY.md):**
+  - The auth hook must decide on `req.routeOptions.url` (the matched route), never the raw `req.url`: the router decodes percent-escapes, and `/%61pi/portals` used to reach the API without a login. Add a test with an encoded path for any new exception.
+  - Wrong passwords: 10 per 15 min per address (`loginLimits`); tests call `resetLoginLimits()`.
+  - `/api/img` only fetches origins of portals and stored logos/posters (`imageOriginsCache`, reloaded at most every 30 s on a miss, 10 min TTL). Keep it from becoming an open proxy.
+  - Errors that reach the browser go through `ffmpegError()` (strips URLs with tokens), including stream and caption errors.
+  - The image runs as `node` via `docker-entrypoint.sh` (su-exec after fixing `/data` ownership). Anything written at runtime must live in `/data` or the temp dir.
 - `/stream/:sid/r` is origin-gated per session (`Session.origins`). Keep it that way so the stream proxy can't be used as an open proxy.
 - **NUC deployment:** `terraform/` runs on the NUC as the VirtualBox owner and manages the existing `lumen-tv` VM, boot job, Compose deployment, and tailnet-only HTTPS. Keep its host-local Terraform state private and preserve the guest disk. See `docs/DEPLOYMENT.md` for the deployment workflow.
 - The `logo` image state race: `Logo` remembers the *failed src*, not a boolean. Don't reintroduce an effect that resets it.
+
+- **Downloads:**
+  - Disk reserve: `DOWNLOAD_MIN_FREE_GB` (default 5) is never used. Checked on add (507), on start, and by the ffmpeg watchdog while running.
+  - Concurrency: the `downloadConcurrency` setting (Settings → Downloads at once, 1–3, default 1). Providers often allow one stream per MAC, so more than 1 can make tries fail. Watching while a download runs may kill it.
+  - Each download gets 2 tries (`downloadLimits.attempts`, 30 s apart, fresh link each time) before it shows Retry. Tests set attempts 1 and delay 0.
+  - `stopDownloads()` also pauses the queue (shutdown); `initDownloads()` resumes it. Tests call `initDownloads()` in `beforeEach`.
+  - Errors shown to users pass through `ffmpegError()`: never put the upstream URL in an error (it has the token).
+  - `speed` is in-memory only (not a DB column).
+  - Download hours: `downloadWindow` setting `{start, end}` (server time, wraps past midnight). Start now is an in-memory set, lost on restart. Tests reset the window to null in `beforeEach`.
+  - Follows: a follow's episodes are shaped by `episodeDownload()`; keep it identical to VodPage `episodeItem` (same itemId/request/data), or the app won't recognise auto-downloaded episodes.
+  - Download season (VodPage `Episodes`): `downloads.addMany` posts the season's missing/failed episodes one by one and stops at the first error (e.g. 507).
+  - Freeing space: `server/src/cleanup.ts` deletes `ready` downloads whose history row (same portal_id, kind, item_id) is watched (position/duration ≥ 0.95, duration > 0) with `watched_at` older than the `autoDeleteWatchedDays` setting (0/1/3/7/30, 0 = off). `initCleanup()` runs it 30 s after start, then hourly (`cleanupTiming`); wired in index.ts. `deleteAfterSaveOffline` is done by the app: `useDownloads().saveOffline` deletes the server download only when `offline.save` returns true (a failed/cancelled save returns false). Both settings are also in `GET /api/downloads` for the Downloads page hint.
+- **Up next / Skip intro** (PlayerOverlay): `OpenPlayer.next` is a lazy builder for the following item (VodPage `openEpisode` across seasons; DownloadsPage `openFor` over the show's playable rows). Card at 30 s before the end (videos > 2 min), 5 s countdown on `ended`. Intro spots are learnt per series in localStorage `lumen.intro.<seriesId>` from a 20 s+ forward jump starting in the first 5 min (not from 0, so the resume seek doesn't count) and landing before 10 min.
+- **Player layout:** `PlayerOverlay` has Fill (`object-fit: cover`, landscape only, remembered in `lumen.fill`) and an `idle` class after 3 s without touches; in phone landscape the header floats over the video and fades when idle.
+- Downloads page: episodes grouped by `portalId:seriesId` (first part of `itemId`). The File link uses `target="_blank"` so the Home Screen app gets a Done button.
+- Never use `-reconnect_streamed` for downloads: with responses lacking Content-Length, ffmpeg re-fetches at every EOF forever (verified in Docker). A watchdog (`downloadLimits.stallMs`, 3 min) fails downloads whose position stops moving.
+- On startup `initDownloads()` re-queues rows left `downloading` and starts them. **Don't seed `downloading` rows on a real deployment for screenshots**: a restart will start a real provider download.
+- Queries use `networkMode: 'always'` (main.tsx, and the auth query). TanStack's default *pauses* requests once the browser fires `offline` (iOS does, even for a backgrounded app), so the auth check never failed and the app showed empty screens and the portal setup instead of the offline view. `App` re-checks `/api/auth` on `online`/`offline` and when the app becomes visible.
+- Offline start: the service worker must precache all build files from `/asset-list.json` (iOS may empty its HTTP cache, so caching assets only as they're fetched isn't enough; the first load happens before the worker controls the page). Bump `CACHE` in `sw.js` when its caching changes. iOS keeps Home Screen app storage separate from Safari's: copies saved in Safari aren't in the installed app.
+- Audio tracks: ffmpeg rejects `-map 0:a:m:language:eng?` (the `?` breaks metadata specifiers) and a non-optional one fails when the language is missing, so remux restarts once on the preferred track after parsing the input listing (`tracks.ts`). Remux must stay at `-loglevel info` for that listing; fake-ffmpeg prints one (`FAKE_FFMPEG_AUDIO`).
+- Recordings are downloads (`kind = 'recording'`, status `scheduled` before the start). Their pieces (`<id>.rec<n>.ts`) survive restarts only while the row is `scheduled`; `initDownloads` deletes any other stray file. Recordings can't be retried. fake-ffmpeg's recording mode is chosen by `FAKE_FFMPEG_REC` (pieces end in `.ts` with `-f mpegts`); the join is an `.mp4` output, so `FAKE_FFMPEG`/`FAKE_FFMPEG_PAUSE` act on it.
+- Live captions: whisper.cpp + `ggml-base.en.bin` are built into the image (Dockerfile `whisper` stage). Tests use `test/fixtures/fake-whisper.mjs` and fake-ffmpeg's PCM mode (output `pipe:1` with `s16le`). Captions need CPU: the NUC VM has 4 vCPUs for this (about 3× real time). Never caption live TV from a second provider connection (one stream per MAC); remux sessions read their own local playlist.
+- Device copies: OPFS needs a secure context. `http://<LAN IP>` won't offer Save offline; the Tailscale HTTPS URL does.
 
 ## Status (keep updated)
 
@@ -104,7 +148,11 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
   - search, favorites, recents
   - group hiding and password gate
   - PWA install, Docker
-- Tests: 427 (server 251, web 176). Both packages are at 100% coverage, enforced in CI.
+  - History page, downloads (server queue + Save offline on the device + offline app shell)
+  - v0.2.0 (see CHANGELOG.md): download hours, follows, freeing space, recording, captions, audio/subtitles, Up next / Skip intro, AirPlay/PiP, security review fixes
+  - Up next / Skip intro, AirPlay + picture-in-picture, followed shows, download hours, server-space cleanup, live captions (CC), audio/subtitle choice + preferred audio language, live TV recording
+- Tests: 697 (server 365, web 332). Both packages are at 100% coverage, enforced in CI.
+- Downloads verified: real ffmpeg in Docker (HLS H.264 + AC-3 → MP4 H.264 + stereo AAC, faststart, provider headers passed, with and without Content-Length) and briefly against the real portal (resolved a has_files series episode and saved it at a steady rate before it was cancelled). Save offline / offline playback is covered by unit tests with a fake OPFS but **not yet tried on a real iPhone**.
 - Verified: full API flow against the mock portal, and a real ffmpeg remux (H.264 + AC3 → HLS with AAC) inside the Docker image. Verified against the user's real portal: auto-detected MAG270, synced 122 groups, 12,262 channels and 125 VOD categories, and played a live channel (720p H.264/AAC HLS, natively playable on iPhone). Still open with that portal: only 10 EPG rows and 0 series categories synced. Not yet investigated.
 - Known minor items, not bugs today:
   - `PlayerOverlay` and `VodDetail` queries aren't gated on `pid > 0`. Harmless, because pages only render them once a portal exists.

@@ -2,8 +2,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api';
+import { LANGUAGES } from '../tracks';
+import { fmtWindow } from '../downloads';
 import { usePortal } from '../state';
-import type { Category, Portal } from '../types';
+import type { Category, DownloadWindow, Portal } from '../types';
 
 const ago = (ts: number | null) => {
   if (!ts) return 'never';
@@ -14,16 +16,45 @@ const ago = (ts: number | null) => {
   return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
 };
 
+/** Download-hour presets (server time). */
+const WINDOWS: Record<string, DownloadWindow> = {
+  '1-7': { start: 1, end: 7 },
+  '0-6': { start: 0, end: 6 },
+  '2-8': { start: 2, end: 8 },
+  '23-7': { start: 23, end: 7 },
+};
+
+function windowValue(w: DownloadWindow | null | undefined): string {
+  if (!w) return 'any';
+  return Object.keys(WINDOWS).find((k) => WINDOWS[k].start === w.start && WINDOWS[k].end === w.end) ?? 'custom';
+}
+
 export function SettingsPage() {
   const { portals, portal, setActive } = usePortal();
   const qc = useQueryClient();
   const status = useQuery({
     queryKey: ['status'],
-    queryFn: () => api<{ ffmpeg: boolean; settings: { epgHours?: number } }>('/api/status'),
+    queryFn: () =>
+      api<{
+        ffmpeg: boolean;
+        settings: {
+          epgHours?: number;
+          downloadConcurrency?: number;
+          downloadWindow?: DownloadWindow | null;
+          deleteAfterSaveOffline?: boolean;
+          autoDeleteWatchedDays?: number;
+          audioLanguage?: string;
+        };
+      }>('/api/status'),
   });
   const auth = useQuery({ queryKey: ['auth'], queryFn: () => api<{ required: boolean; ok: boolean }>('/api/auth') });
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['portals'] });
+  const saveSetting = async (json: object) => {
+    await api('/api/settings', { method: 'PUT', json });
+    qc.invalidateQueries({ queryKey: ['status'] });
+    qc.invalidateQueries({ queryKey: ['downloads'] });
+  };
   const sync = async (p: Portal, body: object) => {
     await api(`/api/portals/${p.id}/sync`, { method: 'POST', json: body }).catch((e) => alert(e.message));
     refresh();
@@ -124,6 +155,99 @@ export function SettingsPage() {
             ))}
           </select>
         </label>
+        <label className="row-setting">
+          Preferred audio language
+          <select
+            className="select"
+            value={status.data?.settings.audioLanguage ?? ''}
+            onChange={(e) => saveSetting({ audioLanguage: e.target.value })}
+          >
+            <option value="">Provider default</option>
+            {Object.entries(LANGUAGES).map(([code, l]) => (
+              <option key={code} value={code}>
+                {l.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="setting-hint">
+          Played automatically when a movie, episode or channel has it. Switch tracks in the player with the speech bubble.
+        </p>
+        <label className="row-setting">
+          Downloads at once
+          <select
+            className="select"
+            value={status.data?.settings.downloadConcurrency ?? 1}
+            onChange={async (e) => {
+              await api('/api/settings', { method: 'PUT', json: { downloadConcurrency: Number(e.target.value) } });
+              qc.invalidateQueries({ queryKey: ['status'] });
+              qc.invalidateQueries({ queryKey: ['downloads'] });
+            }}
+          >
+            <option value={1}>1 (safest)</option>
+            <option value={2}>2</option>
+            <option value={3}>3</option>
+          </select>
+        </label>
+        <label className="row-setting">
+          Download hours
+          <select
+            className="select"
+            value={windowValue(status.data?.settings.downloadWindow)}
+            onChange={async (e) => {
+              await api('/api/settings', { method: 'PUT', json: { downloadWindow: WINDOWS[e.target.value] ?? null } });
+              qc.invalidateQueries({ queryKey: ['status'] });
+              qc.invalidateQueries({ queryKey: ['downloads'] });
+            }}
+          >
+            <option value="any">Any time</option>
+            {Object.entries(WINDOWS).map(([k, w]) => (
+              <option key={k} value={k}>
+                {fmtWindow(w)}
+              </option>
+            ))}
+            {windowValue(status.data?.settings.downloadWindow) === 'custom' && (
+              <option value="custom">{fmtWindow(status.data!.settings.downloadWindow!)}</option>
+            )}
+          </select>
+        </label>
+        <p className="setting-hint">
+          Queued downloads start only during these hours (server time), so they don't compete with what you're watching.
+          On the Downloads page, Start now runs one right away.
+        </p>
+        <p className="setting-hint">
+          More than one only helps if your provider allows several streams at once. Otherwise downloads fail and retry, and
+          they can interrupt what you're watching.
+        </p>
+        <label className="row-setting">
+          Delete from server after Save offline
+          <select
+            className="select"
+            value={status.data?.settings.deleteAfterSaveOffline ? 'on' : 'off'}
+            onChange={(e) => saveSetting({ deleteAfterSaveOffline: e.target.value === 'on' })}
+          >
+            <option value="off">Off</option>
+            <option value="on">On</option>
+          </select>
+        </label>
+        <label className="row-setting">
+          Delete watched downloads
+          <select
+            className="select"
+            value={status.data?.settings.autoDeleteWatchedDays ?? 0}
+            onChange={(e) => saveSetting({ autoDeleteWatchedDays: Number(e.target.value) })}
+          >
+            <option value={0}>Never</option>
+            {[1, 3, 7, 30].map((d) => (
+              <option key={d} value={d}>
+                After {d} day{d === 1 ? '' : 's'}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="setting-hint">
+          These free up space on the server. Watched means played to the end. Copies saved on a device are kept.
+        </p>
       </section>
 
       <section className="settings-section">

@@ -19,7 +19,7 @@ Updating: `git pull && docker compose up -d --build`. The schema is created with
 
 ## NUC VirtualBox VM (Terraform)
 
-The NUC runs Lumen TV in a separate Ubuntu VM with 1 vCPU, 1 GB RAM, 1 GB swap, and a dynamically allocated 10 GB disk. The NUC forwards SSH on `127.0.0.1:2223` and HTTP on `127.0.0.1:8787`. Tailscale Serve provides HTTPS within the tailnet. The VM starts at host boot via the VirtualBox owner's crontab.
+The NUC runs Lumen TV in a separate Ubuntu VM with 4 vCPUs (live captions need them), 1 GB RAM, 1 GB swap, and a dynamically allocated 100 GB disk. The NUC forwards SSH on `127.0.0.1:2223` and HTTP on `127.0.0.1:8787`. Tailscale Serve provides HTTPS within the tailnet. The VM starts at host boot via the VirtualBox owner's crontab.
 
 Sync the project source and `terraform/` to `~/lumen-tv` on the NUC with rsync or Git. Exclude `.env`, `data/`, `vm/`, `.terraform/`, `*.tfstate*`, and any saved plans from source syncs. Run these commands **on the NUC as the user who owns the VirtualBox VM** (no `sudo` for Terraform):
 
@@ -34,6 +34,8 @@ terraform output -raw https_url
 ```
 
 The shell provider reads the actual VirtualBox configuration, cron entry, running Compose service and deployed source revision, and Tailscale Serve route. An initial apply adopts an existing VM at `~/lumen-tv/vm/vms/lumen-tv/lumen-tv.vbox` in place. On a fresh VM, first authorize Tailscale as the guest user with `sudo tailscale up --hostname=lumen-tv`, then re-run plan and apply to enable Serve. Connect from the NUC with `ssh -i ~/lumen-tv/vm/id_ed25519 -p 2223 ubuntu@127.0.0.1` (use the deployment's `~/lumen-tv/vm/known_hosts` as `UserKnownHostsFile`).
+
+Downloads are stored in `~/lumen-tv/data/downloads` inside the guest, on the same 100 GB disk. Lumen always keeps 5 GB free (`DOWNLOAD_MIN_FREE_GB`): it refuses new downloads, and stops running ones, rather than go below that. To grow the disk further, raise `DISK_MB`, shut the guest down cleanly and apply; the root partition grows on the next boot.
 
 For app updates, sync the new source and repeat plan and apply; content changes trigger a Compose rebuild in the guest. The guest keeps its application password in `~/lumen-tv/.env` and SQLite files in `~/lumen-tv/data`. Terraform uses locked local state at `~/lumen-tv/terraform/terraform.tfstate`; keep a private backup of it and of the VM disk. Terraform prevents VM destruction; guest data, SSH private keys, and Tailscale enrollment credentials are not stored in Terraform state. Shut the guest down cleanly before applying CPU, RAM, or disk growth changes. The deployment expects the VM's loopback forwarding and attached disks to match the configuration; investigate unexpected changes before applying.
 
@@ -67,10 +69,12 @@ Restart=always
 - The safest option is a private overlay network such as Tailscale or WireGuard. The app stays off the public internet, and the iPhone reaches it from anywhere.
 - If you expose it publicly:
   - Set `APP_PASSWORD`.
-  - Put a TLS reverse proxy in front: Caddy, Traefik, or nginx. The login cookie is `HttpOnly; SameSite=Lax`. Add `Secure` at the proxy, or extend `auth.ts`, if you serve HTTPS only.
+  - Put a TLS reverse proxy in front: Caddy, Traefik, or nginx, sending `X-Forwarded-Proto: https`. The login cookie is `HttpOnly; SameSite=Lax`, and `Secure` over HTTPS.
   - Proxy `/stream/*` without buffering, and allow long responses.
 - Portal credentials, including the optional portal login password, are stored unencrypted in `data/lumen.db`. Protect the data directory.
-- `/api/img` fetches arbitrary http(s) image URLs. It sits behind the password gate when one is set.
+- `/api/img` (images for HTTPS pages) only fetches from your portals' hosts and the hosts of their stored logos and posters.
+- The container runs as the unprivileged `node` user; its entrypoint gives `/data` to that user on start (older installs created it as root).
+- See [SECURITY.md](../SECURITY.md) for the full security model.
 - Streaming goes through the server: each viewer's bandwidth passes through it once. ffmpeg remux copies the video and only re-encodes the audio to AAC, so CPU use is low.
 
 ## Troubleshooting

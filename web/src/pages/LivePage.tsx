@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { ChannelList } from '../components/ChannelList';
 import { IconClose, IconDown, IconExpand, IconHistory, IconList, IconStar, IconUp } from '../components/Icons';
+import { CastButtons } from '../components/CastButtons';
 import { VideoPlayer } from '../components/VideoPlayer';
 import { Empty, GroupList, Logo, Progress, Spinner, type Group } from '../components/ui';
 import { fmtTime, useFavorites, useLocalStorage } from '../hooks';
@@ -152,7 +153,7 @@ export function LivePage() {
               {shown.name}
             </div>
           )}
-          <VideoPlayer source={source} videoRef={videoRef} live>
+          <VideoPlayer source={source} videoRef={videoRef} live onRetry={current ? () => play(current) : undefined}>
             {!current && (
               <div className="video-idle">
                 {lastChannel ? (
@@ -173,6 +174,7 @@ export function LivePage() {
             <button className="icon-btn" onClick={() => zap(1)} aria-label="Next channel">
               <IconDown />
             </button>
+            <CastButtons videoRef={videoRef} />
             <button className="icon-btn" onClick={toggleFull} aria-label={full ? 'Exit fullscreen' : 'Fullscreen'}>
               {full ? <IconClose /> : <IconExpand />}
             </button>

@@ -131,3 +131,52 @@ export interface Favorite {
   poster: string | null;
   data: string | null;
 }
+
+/** A movie/episode saved on the server (see server/src/downloads.ts). */
+export interface Download {
+  id: string;
+  portalId: number;
+  /** 'recording': live TV recorded between startAt and endAt. */
+  kind: 'vod' | 'episode' | 'recording';
+  itemId: string;
+  title: string;
+  subtitle: string | null;
+  poster: string | null;
+  /** History data (episode details), stored as sent. */
+  data: unknown;
+  request: PlayRequest;
+  /** 'scheduled': a recording waiting for its start time. 'downloading' is also "recording now". */
+  status: 'queued' | 'scheduled' | 'downloading' | 'ready' | 'failed';
+  /** 0–1 while downloading, when the length is known. */
+  progress: number | null;
+  bytes: number | null;
+  /** Bytes per second while downloading (null otherwise). */
+  speed?: number | null;
+  /** Queued, but outside the download hours. */
+  waiting?: boolean;
+  duration: number | null;
+  error: string | null;
+  createdAt: number;
+  /** Recordings: when recording starts and stops (unix seconds). */
+  startAt?: number | null;
+  endAt?: number | null;
+}
+
+/** Hours (server time) when queued downloads may start; start > end wraps past midnight. */
+export interface DownloadWindow {
+  start: number;
+  end: number;
+}
+
+/** A show whose new episodes download automatically. */
+export interface Follow {
+  portalId: number;
+  kind: 'series' | 'vod';
+  seriesId: string;
+  title: string;
+  poster: string | null;
+  episodes: number;
+  createdAt: number;
+  checkedAt: number | null;
+  error: string | null;
+}

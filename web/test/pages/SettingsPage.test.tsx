@@ -179,7 +179,7 @@ describe('SettingsPage', () => {
         },
       },
     });
-    const select = screen.getByRole('combobox') as HTMLSelectElement;
+    const select = screen.getByRole('combobox', { name: 'TV guide range' }) as HTMLSelectElement;
     expect([...select.options].map((o) => o.textContent)).toEqual(['12 hours', '24 hours', '2 days', '3 days', '7 days']);
     expect(select.value).toBe('24');
     await waitFor(() => expect(select.value).toBe('48'));
@@ -187,6 +187,95 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(select.value).toBe('168'));
     expect(calls.find((c) => c.method === 'PUT')!.body).toEqual({ epgHours: 168 });
     expect(count(calls, 'GET', '/api/status')).toBe(2);
+  });
+
+  test('changes how many downloads run at once', async () => {
+    let n: number | undefined;
+    const { calls } = setup({
+      routes: {
+        'GET /api/status': () => ({ ffmpeg: true, settings: { epgHours: 24, ...(n ? { downloadConcurrency: n } : {}) } }),
+        'PUT /api/settings': (c: ApiCall) => {
+          n = c.body.downloadConcurrency;
+          return { ok: true };
+        },
+      },
+    });
+    const select = screen.getByRole('combobox', { name: 'Downloads at once' }) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(['1 (safest)', '2', '3']);
+    expect(select.value).toBe('1');
+    await waitFor(() => expect(count(calls, 'GET', '/api/status')).toBe(1));
+    await screen.findByText('available');
+    fireEvent.change(select, { target: { value: '2' } });
+    await waitFor(() => expect(select.value).toBe('2'));
+    expect(calls.find((c) => c.method === 'PUT')!.body).toEqual({ downloadConcurrency: 2 });
+  });
+
+  test('free up server space: delete after Save offline, and delete watched downloads', async () => {
+    let settings: Record<string, unknown> = { epgHours: 24 };
+    const { calls } = setup({
+      routes: {
+        'GET /api/status': () => ({ ffmpeg: true, settings }),
+        'PUT /api/settings': (c: ApiCall) => {
+          settings = { ...settings, ...c.body };
+          return settings;
+        },
+      },
+    });
+    const after = screen.getByRole('combobox', { name: 'Delete from server after Save offline' }) as HTMLSelectElement;
+    const watched = screen.getByRole('combobox', { name: 'Delete watched downloads' }) as HTMLSelectElement;
+    expect([...watched.options].map((o) => o.textContent)).toEqual(['Never', 'After 1 day', 'After 3 days', 'After 7 days', 'After 30 days']);
+    await screen.findByText('available');
+    expect(after.value).toBe('off');
+    expect(watched.value).toBe('0');
+    expect(screen.getByText(/These free up space on the server/)).toBeInTheDocument();
+    fireEvent.change(after, { target: { value: 'on' } });
+    await waitFor(() => expect(after.value).toBe('on'));
+    fireEvent.change(watched, { target: { value: '7' } });
+    await waitFor(() => expect(watched.value).toBe('7'));
+    expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body)).toEqual([{ deleteAfterSaveOffline: true }, { autoDeleteWatchedDays: 7 }]);
+    fireEvent.change(after, { target: { value: 'off' } });
+    await waitFor(() => expect(after.value).toBe('off'));
+    expect(calls.filter((c) => c.method === 'PUT').at(-1)!.body).toEqual({ deleteAfterSaveOffline: false });
+  });
+
+  test('preferred audio language', async () => {
+    let settings: Record<string, unknown> = {};
+    const { calls } = setup({
+      routes: {
+        'GET /api/status': () => ({ ffmpeg: true, settings }),
+        'PUT /api/settings': (c: ApiCall) => (settings = { ...settings, ...c.body }),
+      },
+    });
+    const select = screen.getByRole('combobox', { name: 'Preferred audio language' }) as HTMLSelectElement;
+    expect([...select.options].slice(0, 3).map((o) => o.textContent)).toEqual(['Provider default', 'English', 'French']);
+    await screen.findByText('available');
+    expect(select.value).toBe('');
+    fireEvent.change(select, { target: { value: 'eng' } });
+    await waitFor(() => expect(select.value).toBe('eng'));
+    expect(calls.find((c) => c.method === 'PUT')!.body).toEqual({ audioLanguage: 'eng' });
+  });
+
+  test('download hours: presets, any time, and a custom window set elsewhere', async () => {
+    let w: unknown = { start: 3, end: 9 };
+    const { calls } = setup({
+      routes: {
+        'GET /api/status': () => ({ ffmpeg: true, settings: { epgHours: 24, downloadWindow: w } }),
+        'PUT /api/settings': (c: ApiCall) => {
+          w = c.body.downloadWindow;
+          return { ok: true };
+        },
+      },
+    });
+    const select = screen.getByRole('combobox', { name: 'Download hours' }) as HTMLSelectElement;
+    await waitFor(() => expect(select.value).toBe('custom'));
+    expect([...select.options].map((o) => o.textContent)).toEqual(['Any time', '01:00–07:00', '00:00–06:00', '02:00–08:00', '23:00–07:00', '03:00–09:00']);
+    fireEvent.change(select, { target: { value: '23-7' } });
+    await waitFor(() => expect(select.value).toBe('23-7'));
+    expect(calls.filter((c) => c.method === 'PUT').at(-1)!.body).toEqual({ downloadWindow: { start: 23, end: 7 } });
+    fireEvent.change(select, { target: { value: 'any' } });
+    await waitFor(() => expect(select.value).toBe('any'));
+    expect(calls.filter((c) => c.method === 'PUT').at(-1)!.body).toEqual({ downloadWindow: null });
+    expect(select.options).toHaveLength(5);
   });
 
   test('shows server status, defaults the guide range, and logs out when auth is on', async () => {
@@ -200,7 +289,7 @@ describe('SettingsPage', () => {
     });
     expect(await screen.findByText(/not found — MPEG-TS channels won't play on iPhone/)).toHaveClass('err');
     expect(screen.queryByRole('heading', { name: 'Manage groups' })).not.toBeInTheDocument();
-    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('24');
+    expect((screen.getByRole('combobox', { name: 'TV guide range' }) as HTMLSelectElement).value).toBe('24');
     fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
     await waitFor(() => expect(count(calls, 'POST', '/api/auth/logout')).toBe(1));
     // Everything is refetched after logging out.

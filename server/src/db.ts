@@ -133,6 +133,40 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT
 );
+
+-- Movies/episodes saved to DATA_DIR/downloads/<id>.mp4 (see downloads.ts).
+CREATE TABLE IF NOT EXISTS downloads (
+  id TEXT PRIMARY KEY,
+  portal_id INTEGER NOT NULL REFERENCES portals(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  subtitle TEXT,
+  poster TEXT,
+  request TEXT NOT NULL,
+  data TEXT,
+  status TEXT NOT NULL,
+  progress REAL,
+  bytes INTEGER,
+  duration REAL,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  UNIQUE (portal_id, kind, item_id)
+);
+
+-- Shows whose new episodes download automatically (see follows.ts). known = JSON array of episode item ids already seen.
+CREATE TABLE IF NOT EXISTS follows (
+  portal_id INTEGER NOT NULL REFERENCES portals(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  series_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  poster TEXT,
+  known TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  checked_at INTEGER,
+  error TEXT,
+  PRIMARY KEY (portal_id, kind, series_id)
+);
 `);
 
 export type Params = Record<string, unknown> | unknown[];
@@ -167,6 +201,11 @@ function bind(params?: Params): any[] {
 const portalCols = new Set((db.prepare('PRAGMA table_info(portals)').all() as { name: string }[]).map((c) => c.name));
 for (const col of ['stb_model', 'detected_model']) {
   if (!portalCols.has(col)) db.exec(`ALTER TABLE portals ADD COLUMN ${col} TEXT`);
+}
+// Recordings (downloads of kind 'recording'): when to record, unix seconds.
+const downloadCols = new Set((db.prepare('PRAGMA table_info(downloads)').all() as { name: string }[]).map((c) => c.name));
+for (const col of ['start_at', 'end_at']) {
+  if (!downloadCols.has(col)) db.exec(`ALTER TABLE downloads ADD COLUMN ${col} INTEGER`);
 }
 
 export const sql = {

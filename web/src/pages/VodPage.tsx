@@ -2,8 +2,12 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, parseJson } from '../api';
-import { IconHistory, IconPlay, IconSearch, IconStar } from '../components/Icons';
-import { usePlayer } from '../components/PlayerOverlay';
+import { DownloadButton, useDownloadState } from '../components/DownloadButton';
+import { useDownloads } from '../downloads';
+import { useFollows } from '../follows';
+import { useOffline } from '../offline';
+import { IconDownload, IconHistory, IconPlay, IconSearch, IconStar } from '../components/Icons';
+import { usePlayer, type OpenPlayer } from '../components/PlayerOverlay';
 import { Empty, GroupList, Logo, Sheet, Spinner, type Group } from '../components/ui';
 import { fmtDuration, useDebounced, useFavorites, useHistory, useLocalStorage } from '../hooks';
 import { usePortal } from '../state';
@@ -151,7 +155,8 @@ function PosterGrid({ items, onSelect, onEnd }: { items: (VodItem & { progress?:
                 <button key={it.id} className="poster" onClick={() => onSelect(it)}>
                   <div className="poster-img" style={{ height: cardW * 1.5 }}>
                     <Logo src={it.poster} name={it.name} className="poster-pic" />
-                    {it.rating && <span className="poster-rating">★ {it.rating}</span>}
+                    {/* Portals send "0" for unrated titles: only show real ratings. */}
+                    {Number(it.rating) > 0 && <span className="poster-rating">★ {it.rating}</span>}
                     {it.progress ? (
                       <div className="progress poster-progress">
                         <div style={{ width: `${it.progress * 100}%` }} />
@@ -173,6 +178,7 @@ export function VodDetail({ kind, item, onClose }: { kind: VodKind; item: VodIte
   const { pid } = usePortal();
   const player = usePlayer();
   const favs = useFavorites(pid, kind);
+  const dl = useDownloadState(pid, 'vod', item.id);
   const detail = useQuery({
     queryKey: ['vod-item', pid, kind, item.id],
     queryFn: () => api<VodItem>(`/api/p/${pid}/${kind}/items/${encodeURIComponent(item.id)}`),
@@ -192,6 +198,8 @@ export function VodDetail({ kind, item, onClose }: { kind: VodKind; item: VodIte
       subtitle: [d.year, d.genres].filter(Boolean).join(' · ') || undefined,
       req: { kind: 'vod', id: d.id, start },
       history: { kind: 'vod', itemId: d.id, poster: d.poster },
+      // Downloaded: play the file (no portal needed; works offline when it's on this device).
+      file: dl.file,
     });
   };
 
@@ -205,7 +213,7 @@ export function VodDetail({ kind, item, onClose }: { kind: VodKind; item: VodIte
           <h2>{d.name}</h2>
           {d.o_name && d.o_name !== d.name && <div className="vd-oname">{d.o_name}</div>}
           <div className="vd-meta">
-            {[d.year, d.duration && !isSeries ? `${d.duration} min` : null, d.genres, d.rating ? `★ ${d.rating}` : null]
+            {[d.year, d.duration && !isSeries ? `${d.duration} min` : null, d.genres, Number(d.rating) > 0 ? `★ ${d.rating}` : null]
               .filter(Boolean)
               .join(' · ')}
           </div>
@@ -220,6 +228,17 @@ export function VodDetail({ kind, item, onClose }: { kind: VodKind; item: VodIte
                     Start over
                   </button>
                 )}
+                <DownloadButton
+                  pid={pid}
+                  item={{
+                    kind: 'vod',
+                    request: { kind: 'vod', id: d.id },
+                    itemId: d.id,
+                    title: d.name,
+                    subtitle: [d.year, d.genres].filter(Boolean).join(' · ') || null,
+                    poster: d.poster,
+                  }}
+                />
               </>
             )}
             <button className={`btn ${fav ? 'on' : ''}`} onClick={() => favs.toggle({ id: d.id, name: d.name, poster: d.poster })}>
@@ -254,6 +273,24 @@ function Episodes({ kind, item, onPlay }: { kind: VodKind; item: VodItem; onPlay
   const history = useHistory(pid, 'episode', `${item.id}:`);
   const progress = useMemo(() => new Map((history.data ?? []).map((h) => [h.id, h])), [history.data]);
   const [active, setActive] = useState<string | null>(null);
+  const [seasonBusy, setSeasonBusy] = useState(false);
+  const [seasonError, setSeasonError] = useState<string | null>(null);
+  const downloads = useDownloads();
+  const off = useOffline();
+  const follows = useFollows();
+  const following = follows.find(pid, kind, item.id);
+  const toggleFollow = async () => {
+    setSeasonError(null);
+    setSeasonBusy(true);
+    try {
+      if (following) await follows.unfollow(following);
+      else await follows.follow(pid, { kind, seriesId: item.id, title: item.name, poster: item.poster });
+    } catch (err: any) {
+      setSeasonError(err.message);
+    } finally {
+      setSeasonBusy(false);
+    }
+  };
 
   // Default to the season of the most recently watched episode.
   const list = seasons.data ?? [];
@@ -263,6 +300,67 @@ function Episodes({ kind, item, onPlay }: { kind: VodKind; item: VodItem; onPlay
   if (seasons.isLoading) return <Spinner label="Loading episodes…" />;
   if (seasons.error) return <Empty>{(seasons.error as Error).message}</Empty>;
   if (!season) return <Empty>No episodes found.</Empty>;
+
+  /** Everything playback, History and Downloads need for one episode. */
+  const episodeItem = (season: Season, ep: Season['episodes'][number]) => {
+    const key = `${item.id}:${season.id}:${ep.num}`;
+    const request = {
+      kind: 'episode' as const,
+      seriesKind: kind,
+      seriesId: item.id,
+      cmd: ep.cmd,
+      episode: ep.num,
+      seasonId: season.id,
+      episodeId: ep.id,
+    };
+    const data = {
+      seriesId: item.id,
+      seriesKind: kind,
+      seriesName: item.name,
+      seasonName: season.name,
+      episode: ep.num,
+      episodeName: ep.name,
+      cmd: ep.cmd,
+      seasonId: season.id,
+      episodeId: ep.id,
+    };
+    return { kind: 'episode' as const, request, itemId: key, title: item.name, subtitle: `${season.name} · ${ep.name}`, poster: item.poster, data };
+  };
+  // Episodes not yet on the server (or whose download failed): what "Download season" adds.
+  const missing = season.episodes.map((ep) => episodeItem(season, ep)).filter((e) => {
+    const d = downloads.find(pid, 'episode', e.itemId);
+    return (!d || d.status === 'failed') && !off.find(pid, 'episode', e.itemId);
+  });
+  // Every episode in order, across seasons: Up next plays the following one.
+  const all = list.flatMap((s) => s.episodes.map((ep) => ({ season: s, ep })));
+  const openEpisode = (i: number): OpenPlayer => {
+    const { season: s, ep } = all[i];
+    const it = episodeItem(s, ep);
+    const h = progress.get(it.itemId);
+    const done = h?.duration ? h.position / h.duration >= 0.95 : false;
+    const device = off.find(pid, 'episode', it.itemId);
+    const server = downloads.find(pid, 'episode', it.itemId);
+    return {
+      title: item.name,
+      subtitle: it.subtitle,
+      req: { ...it.request, start: h && !done && h.position > 30 ? h.position : 0 },
+      history: { kind: 'episode', itemId: it.itemId, poster: item.poster, data: it.data },
+      file: device ? { downloadId: device.id, device: true } : server?.status === 'ready' ? { downloadId: server.id } : undefined,
+      next: i + 1 < all.length ? () => openEpisode(i + 1) : undefined,
+    };
+  };
+  const downloadSeason = async () => {
+    const n = missing.length;
+    if (!confirm(`Download ${n} episode${n === 1 ? '' : 's'} of ${season.name}? They're queued on the server.`)) return;
+    setSeasonError(null);
+    setSeasonBusy(true);
+    await downloads.addMany(
+      pid,
+      missing.map(({ kind: _k, ...body }) => body),
+      (err, added) => setSeasonError(`${added ? `Queued ${added}, then stopped: ` : ''}${err.message}`),
+    );
+    setSeasonBusy(false);
+  };
 
   return (
     <div className="episodes">
@@ -275,49 +373,40 @@ function Episodes({ kind, item, onPlay }: { kind: VodKind; item: VodItem; onPlay
           ))}
         </div>
       )}
+      <div className="season-actions">
+        <button
+          className={`btn small ${following ? 'primary' : ''}`}
+          onClick={toggleFollow}
+          disabled={seasonBusy}
+          aria-pressed={Boolean(following)}
+          title={following ? 'New episodes download automatically. Tap to stop.' : 'Download new episodes automatically when they come out'}
+        >
+          {following ? '✓ Auto-downloading new episodes' : 'Auto-download new episodes'}
+        </button>
+        <button className="btn small" onClick={downloadSeason} disabled={seasonBusy || !missing.length}>
+          <IconDownload width={14} height={14} />{' '}
+          {!missing.length
+            ? 'Season downloaded'
+            : missing.length === season.episodes.length
+              ? `Download season (${missing.length})`
+              : `Download ${missing.length} more`}
+        </button>
+        {seasonError && <div className="notice err dl-error">{seasonError}</div>}
+      </div>
       <ul className="episode-list">
         {season.episodes.map((ep) => {
-          const key = `${item.id}:${season.id}:${ep.num}`;
+          const epItem = episodeItem(season, ep);
+          const key = epItem.itemId;
           const h = progress.get(key);
           const pct = h?.duration ? Math.min(1, h.position / h.duration) : 0;
           const resumeAt = h && pct < 0.95 && h.position > 30 ? h.position : 0;
           return (
-            <li key={key}>
+            <li key={key} className="episode-row">
               <button
                 className="episode"
                 onClick={() => {
                   onPlay();
-                  player.open({
-                    title: item.name,
-                    subtitle: `${season.name} · ${ep.name}`,
-                    req: {
-                      kind: 'episode',
-                      seriesKind: kind,
-                      seriesId: item.id,
-                      cmd: ep.cmd,
-                      episode: ep.num,
-                      seasonId: season.id,
-                      episodeId: ep.id,
-                      start: resumeAt,
-                    },
-                    history: {
-                      kind: 'episode',
-                      itemId: key,
-                      poster: item.poster,
-                      // Everything History needs to show and replay this episode on its own.
-                      data: {
-                        seriesId: item.id,
-                        seriesKind: kind,
-                        seriesName: item.name,
-                        seasonName: season.name,
-                        episode: ep.num,
-                        episodeName: ep.name,
-                        cmd: ep.cmd,
-                        seasonId: season.id,
-                        episodeId: ep.id,
-                      },
-                    },
-                  });
+                  player.open(openEpisode(all.findIndex((e) => e.ep === ep)));
                 }}
               >
                 <span className="ep-num">{ep.num}</span>
@@ -333,6 +422,11 @@ function Episodes({ kind, item, onPlay }: { kind: VodKind; item: VodItem; onPlay
                   </div>
                 )}
               </button>
+              <DownloadButton
+                compact
+                pid={pid}
+                item={epItem}
+              />
             </li>
           );
         })}

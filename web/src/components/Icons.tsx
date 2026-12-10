@@ -72,6 +72,26 @@ export const IconBack = (p: P) => (
     <path d="M15 5l-7 7 7 7" />
   </svg>
 );
+/** Arrows pointing in from the corners: fit the whole picture. */
+export const IconShrink = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
+  </svg>
+);
+/** A screen with a triangle at its base: AirPlay. */
+export const IconAirplay = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M6 17H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-2" />
+    <path d="M12 15l5 6H7z" />
+  </svg>
+);
+/** A small window inside a bigger one: picture in picture. */
+export const IconPip = (p: P) => (
+  <svg {...base(p)}>
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <rect x="12" y="11" width="7" height="6" rx="1" />
+  </svg>
+);
 export const IconUp = (p: P) => (
   <svg {...base(p)}>
     <path d="M6 15l6-6 6 6" />
@@ -102,5 +122,17 @@ export const IconInfo = (p: P) => (
   <svg {...base(p)}>
     <circle cx="12" cy="12" r="9" />
     <path d="M12 11v5M12 8h.01" />
+  </svg>
+);
+
+export const IconDownload = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M12 3v12M7 11l5 5 5-5M5 19h14" />
+  </svg>
+);
+export const IconSpeech = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-9l-5 4v-4H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z" />
+    <path d="M7 10h4M13 10h4M7 13h7" />
   </svg>
 );

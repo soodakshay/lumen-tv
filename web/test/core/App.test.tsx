@@ -3,11 +3,13 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import App from '../../src/App';
+import { offline } from '../../src/offline';
 import { type ApiCall, makePortal, mockApi, newQueryClient, reply } from '../utils';
 
 vi.mock('../../src/pages/LivePage', () => ({ LivePage: () => <div>LivePage</div> }));
 vi.mock('../../src/pages/GuidePage', () => ({ GuidePage: () => <div>GuidePage</div> }));
 vi.mock('../../src/pages/VodPage', () => ({ VodPage: ({ kind }: { kind: string }) => <div>VodPage {kind}</div> }));
+vi.mock('../../src/pages/DownloadsPage', () => ({ DownloadsPage: ({ offline }: { offline?: boolean }) => <div>DownloadsPage{offline ? ' offline' : ''}</div> }));
 vi.mock('../../src/pages/SearchPage', () => ({ SearchPage: () => <div>SearchPage</div> }));
 vi.mock('../../src/pages/SettingsPage', () => ({ SettingsPage: () => <div>SettingsPage</div> }));
 vi.mock('../../src/pages/PortalForm', () => ({ PortalForm: ({ welcome }: { welcome?: boolean }) => <div>PortalForm{welcome ? ' welcome' : ''}</div> }));
@@ -34,6 +36,55 @@ describe('auth gate', () => {
     mockApi({ 'GET /api/auth': reply(503, { error: 'Service Unavailable' }) });
     renderApp();
     expect(await screen.findByText("Can't reach the Lumen server. (Service Unavailable)")).toBeInTheDocument();
+  });
+
+  test('unreachable with videos saved on this device: shows them, and Try again rechecks', async () => {
+    localStorage.setItem('lumen.offline', JSON.stringify([{ id: 'd1', title: 'Saved' }]));
+    offline.reload();
+    let up = false;
+    mockApi({
+      'GET /api/auth': () => (up ? open : reply(503, { error: 'Service Unavailable' })),
+      'GET /api/portals': () => (up ? [makePortal()] : reply(503, { error: 'down' })),
+    });
+    renderApp('/live');
+    expect(await screen.findByText('DownloadsPage offline')).toBeInTheDocument();
+    expect(screen.getByText("Can't reach the Lumen server.")).toBeInTheDocument();
+    up = true;
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('LivePage')).toBeInTheDocument();
+    localStorage.clear();
+    offline.reload();
+  });
+
+  test('losing the connection while open switches to saved videos, and back when it returns', async () => {
+    localStorage.setItem('lumen.offline', JSON.stringify([{ id: 'd1', title: 'Saved' }]));
+    offline.reload();
+    let up = true;
+    const calls = mockApi({
+      'GET /api/auth': () => (up ? open : Promise.reject(new TypeError('Load failed'))),
+      'GET /api/portals': [makePortal()],
+    });
+    renderApp('/live');
+    expect(await screen.findByText('LivePage')).toBeInTheDocument();
+    up = false;
+    act(() => window.dispatchEvent(new Event('offline')));
+    expect(await screen.findByText('DownloadsPage offline')).toBeInTheDocument();
+    up = true;
+    act(() => window.dispatchEvent(new Event('online')));
+    expect(await screen.findByText('LivePage')).toBeInTheDocument();
+
+    // Coming back to the front re-checks too (going to the background doesn't).
+    const before = calls.filter((c) => c.path === '/api/auth').length;
+    const visibility = (v: string) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: v });
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+    };
+    visibility('hidden');
+    visibility('visible');
+    await waitFor(() => expect(calls.filter((c) => c.path === '/api/auth').length).toBe(before + 1));
+    delete (document as any).visibilityState;
+    localStorage.clear();
+    offline.reload();
   });
 
   test('a null auth answer is treated as open', async () => {
@@ -106,6 +157,7 @@ describe('shell', () => {
       ['Movies', '/movies'],
       ['Series', '/series'],
       ['History', '/history'],
+      ['Downloads', '/downloads'],
       ['Search', '/search'],
       ['Settings', '/settings'],
     ]);
@@ -122,6 +174,7 @@ describe('shell', () => {
     ['/movies', 'VodPage vod', '/movies'],
     ['/series', 'VodPage series', '/series'],
     ['/search', 'SearchPage', '/search'],
+    ['/downloads', 'DownloadsPage', '/downloads'],
     ['/settings', 'SettingsPage', '/settings'],
     ['/settings/portals/new', 'PortalForm', '/settings/portals/new'],
     ['/settings/portals/3', 'PortalForm', '/settings/portals/3'],

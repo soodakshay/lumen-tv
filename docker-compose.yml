@@ -10,5 +10,7 @@ services:
       - APP_PASSWORD=${APP_PASSWORD:-}
       # Your timezone (sent to the portal; affects EPG times on some portals).
       - TZ=${TZ:-UTC}
+      # Downloads always leave this many GB free on the data disk.
+      - DOWNLOAD_MIN_FREE_GB=${DOWNLOAD_MIN_FREE_GB:-5}
     volumes:
       - ./data:/data

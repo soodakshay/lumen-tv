@@ -30,10 +30,11 @@ HTML reports are written to `server/coverage/` and `web/coverage/`. Both are git
   - `perPage`, `channels`, `movies`, `seasons`, `profile`, …
 
   `portal.calls` records `type.action` for assertions.
-- `server/test/fixtures/fake-ffmpeg.mjs`: a stand-in for ffmpeg. Select its behaviour with `FAKE_FFMPEG=ok|fail|silent-fail|slow|empty|no-version`, and dump its argv with `FAKE_FFMPEG_ARGS=<file>`. The real ffmpeg path is verified separately in Docker (see below).
+- `server/test/fixtures/fake-ffmpeg.mjs`: a stand-in for ffmpeg. Select its behaviour with `FAKE_FFMPEG=ok|fail|silent-fail|slow|empty|crash|no-version`, and dump its argv with `FAKE_FFMPEG_ARGS=<file>`. When the output ends in `.mp4` (downloads), `ok` prints a Duration line and `-progress` output in timed chunks, writes the file and exits; `FAKE_FFMPEG_NODURATION=1` drops the Duration line. The real ffmpeg path is verified separately in Docker (see below).
 - Route tests use `buildApp({ logger: false })` and `app.inject()`. No ports are opened.
 - Test hooks exported by the source:
-  - `cleanupTick(now)` and `resetFfmpegCheck()` in `stream.ts`
+  - `cleanupTick(now)`, `resetFfmpegCheck()` and `streamTiming` in `stream.ts`
+  - `downloadLimits`, `activeDownloadDone()`, `initDownloads()`, `stopDownloads()` and `ffmpegArgs()` in `downloads.ts`
   - `schedulerTick()` in `sync.ts`
   - `watchdogTick()` in `clients.ts`
   
@@ -51,15 +52,17 @@ HTML reports are written to `server/coverage/` and `web/coverage/`. Both are git
   - `mockApi({ 'GET /api/portals': [...], 'POST /api/p/1/play': (call) => ... })` stubs `fetch`. Keys are `METHOD /path`. Unmatched calls get a 404. Use `reply(status, body)` for errors. It returns the recorded calls.
   - `renderWithProviders(ui, { route })` wraps the component in QueryClient (no retries), MemoryRouter, PortalProvider and PlayerProvider.
   - `setMatchMedia(fn)` controls media queries.
-  - Fixtures: `makePortal()`, `makeChannel(i)`.
+  - Fixtures: `makePortal()`, `makeChannel(i)`, `makeDownload()`.
+- `web/test/fakeOpfs.ts`: an in-memory origin private file system (sync-handle and writable variants) and `chunked()` streamed responses, for `offline-copy`/`offline` tests. `offlineDeps` in `offline.ts` swaps the root directory and worker factory.
+- `web/test/core/sw.test.ts` runs `public/sw.js` with fake `self`, `caches` and `fetch`. It is outside the coverage scope (`src/**`) but fully exercised.
 - `hls.js` and `mpegts.js` are mocked per test file with `vi.mock`, so tests can fire player errors. VideoPlayer takes the native Safari path when `canPlayType` returns a non-empty string.
 
 ## Current numbers
 
 | Package | Test files | Tests | Coverage (stmts / branches / funcs / lines) |
 | --- | --- | --- | --- |
-| server | 15 | 251 | 100 / 100 / 100 / 100 |
-| web | 18 | 176 | 100 / 100 / 100 / 100 |
+| server | 21 | 365 | 100 / 100 / 100 / 100 |
+| web | 28 | 332 | 100 / 100 / 100 / 100 |
 
 ## V8 coverage quirks seen in this repo
 
