@@ -27,7 +27,8 @@ server/src/
   clients.ts        one StalkerClient per portal; watchdog keep-alive
   sync.ts           portal → SQLite sync; lazy per-category VOD sync; scheduler
   stream.ts         play sessions: HLS proxy, byte-range proxy, ffmpeg remux, TS passthrough
-  auth.ts           optional APP_PASSWORD cookie gate
+  captions.ts       live captions: ffmpeg → 16 kHz PCM → 10 s WAV chunks → whisper-cli → cues (one job at a time)
+  auth.ts           optional APP_PASSWORD cookie gate (+ signed download links; /stream/<sid> open by session id)
   routes/
     portals.ts      portals CRUD, test connection, sync triggers, status, settings
     library.ts      live categories/channels, EPG, VOD/series categories/items/seasons, search, image proxy
@@ -50,7 +51,9 @@ web/src/
 | `epg` | `(portal_id, channel_id, start)` | Programs; past week kept for catch-up browsing. |
 | `favorites` | `(portal_id, kind, item_id)` | kind = live \| vod \| series; title/poster cached so favorites render without the catalog. |
 | `history` | `(portal_id, kind, item_id)` | kind = live (recents) \| vod \| episode (`seriesId:seasonId:episodeNum`); `position`/`duration` for resume; `data` JSON (series info for "Continue watching"). |
-| `settings` | `key` | JSON values (`epgHours`). |
+| `settings` | `key` | JSON values (`epgHours`, `downloadConcurrency`). |
+| `downloads` | `id` | One per (portal, kind, item). `request` = the play body used to resolve the link; `data` = history data from the client; `status` queued \| downloading \| ready \| failed with `progress`, `bytes`, `duration`, `error`. File: `DATA_DIR/downloads/<id>.mp4` (`.part.mp4` while running). |
+| `follows` | `(portal_id, kind, series_id)` | Followed shows; `known` = JSON array of episode item ids seen (new ones get queued). |
 
 Deleting a portal cascades to all its rows.
 
@@ -76,7 +79,8 @@ Deleting a portal cascades to all its rows.
 | `ts` | live TS without ffmpeg | Raw passthrough; desktop browsers play it with mpegts.js. iPhone cannot. |
 
 4. Only **one session per portal** (providers usually allow one stream per MAC) — starting a new one ends the old one (410 for the old URLs).
-5. Idle cleanup: ffmpeg live sessions die after 60 s without requests, VOD remux after 15 min, proxy sessions after 6 h.
+5. Audio tracks (`tracks.ts`): remux runs ffmpeg at `-loglevel info -nostats` and parses the input listing (`Stream #0:n(lang): Audio: …`) from stderr, so no extra provider probe. It converts `0:a:<audio ?? 0>`. With a preferred `audioLanguage` and no explicit `audio`, it restarts ffmpeg once (new temp dir) on that language's track as soon as the listing is in; `index.m3u8` requests wait for the listing first. ffmpeg itself can't map "this language, else the first": an optional `?` after `m:language:` is rejected (ffmpeg 9.1). Downloads keep every audio track (`-map 0:a?`, one alternate group; the first is enabled). The player (`web/src/tracks.ts`) lists server tracks for remux, otherwise Safari's `audioTracks`/`textTracks`, and enables the preferred language unless the viewer chose by hand.
+6. Idle cleanup: ffmpeg live sessions die after 60 s without requests, VOD remux after 15 min, proxy sessions after 6 h.
 
 Player (web): native HLS where supported (Safari/iOS → AirPlay, PiP, lock-screen controls), hls.js otherwise, mpegts.js for `ts`, plain `<video src>` for files. hls.js/mpegts.js are lazy-loaded so iPhone never downloads them.
 
@@ -87,6 +91,37 @@ Player (web): native HLS where supported (Safari/iOS → AirPlay, PiP, lock-scre
 - Handshake → token; `get_profile` with serial/device ids/signature (derived from MAC unless overridden); optional `do_auth` login.
 - Any "Authorization failed" response triggers one re-authentication and retry.
 - A watchdog ping (`watchdog.get_events`) every 2 min while the portal was used in the last 10 min (streams count as use).
+
+## Downloads
+
+1. `POST /api/p/:pid/downloads` stores the row (`queued`) and `pump()` starts queued downloads, oldest first, up to the `downloadConcurrency` setting (1–3, default 1).
+2. `resolveUpstream()` (same as playback) gets a fresh link; ffmpeg copies video, converts the first audio track to stereo AAC and writes MP4 with `+faststart`. `-progress pipe:1` drives `progress`/`bytes`, and `speed` (bytes/s, kept in memory and only reported while downloading). A failed try is retried once with a fresh link after 30 s (`downloadLimits.attempts`/`retryDelayMs`); the row shows `Retrying: …` meanwhile. ffmpeg errors go through `ffmpegError()`, which removes the stream URL (it carries the provider's token).
+3. Success renames `.part.mp4` → `.mp4` (`ready`). Errors, a stall or low disk → `failed` with a reason; Retry re-queues. Free space is checked when adding (507), when a queued download starts, and every few seconds while ffmpeg runs; downloads never go below `downloadLimits.minFreeBytes` (`DOWNLOAD_MIN_FREE_GB`, default 5 GB).
+4. `GET /api/downloads/:id/file` serves the file with single-range support (`?dl=1` adds an attachment filename).
+5. On the device, **Save offline** runs `offline-worker.ts`, which streams that file into the origin private file system (sync access handle, or `createWritable` as a fallback). `offline.ts` keeps the list in localStorage. The player plays device copies through a `blob:` URL and revokes it on close.
+6. Download hours (`downloadWindow` setting): outside them `pump()` starts only downloads in the in-memory Start now set; a 1-minute timer starts the rest when the hours begin.
+7. Followed shows (`follows.ts`): following stores the current episode ids; `checkFollows()` (1 min after start, then every 6 h, or `POST /api/follows/check`) loads seasons fresh (`seasons.ts`, bypassing the 30-min cache) and queues episodes it hasn't seen, shaped exactly like the app's (`episodeDownload`).
+8. The Downloads page groups episodes under their show (one collapsible entry per portal + series id, episodes sorted by season and episode).
+   Freeing server space (both settings off by default): with `deleteAfterSaveOffline` the app deletes the server download after a successful Save offline (`useDownloads().saveOffline`); with `autoDeleteWatchedDays` (1/3/7/30) `cleanup.ts` deletes ready downloads watched to the end (history ≥ 95%) more than that many days ago, 30 s after start and then hourly.
+9. `public/sw.js` caches `index.html` and **every** build file: the build writes `/asset-list.json` (plugin in `vite.config.ts`); the worker caches that list on install and after each online page load, and drops files from older builds. Pages are network-first, but fall back to the saved app on no connection, an error page (e.g. a 502 while the server is down) or no answer within 3 s. `/api/auth` times out after 8 s. When the server can't be reached, `App` shows the device copies (`DownloadsPage offline`) instead of an error.
+
+## Recordings
+
+`recordings.ts`. A recording is a `downloads` row with `kind = 'recording'`, `start_at`/`end_at` and `request = {kind:'live', id}`.
+
+1. Scheduled rows (`status = 'scheduled'`) are started by `recordingTick()` (every 10 s). A recording that starts while the "at once" limit is full puts the newest running download back in the queue ("Paused for a recording"). Recordings count toward the limit, so queued downloads wait for them.
+2. Each connection writes one MPEG-TS piece `<id>.rec<n>.ts` (live link from `resolveUpstream`, `-t` = time left, `-reconnect_streamed`, video copied, every audio track to stereo AAC). When the stream ends or drops early, it waits 10 s, gets a fresh link and starts the next piece, until `end_at`. A full disk ends it early, keeping what was recorded.
+3. At the end (or on Stop) the pieces are joined with the concat demuxer (stream copy, `+faststart`) into `<id>.mp4` → `ready`. No data at all → `failed` ("Nothing was recorded" or the provider's error).
+4. Restart: rows left `downloading` go back to `scheduled` and their pieces are kept; the tick carries on recording, or joins straight away when `end_at` has passed. Delete throws everything away; shutdown abandons the running ffmpeg without joining.
+5. The app's guide (Record on a program that hasn't ended) asks for start − 60 s to stop + 120 s. Ready recordings play like a movie file (no history).
+
+## Live captions
+
+1. The player (`web/src/captions.ts`, `useLiveCaptions`) posts `{downloadId|sessionId, from: currentTime}` when CC is on.
+2. `captions.ts` gets the input: the download's file, a remux session's local `index.m3u8` (no second provider stream), or an HLS/file session's upstream URL with its headers. Live sessions are refused.
+3. ffmpeg decodes `-ss from` to mono 16 kHz s16le on stdout; every 10 s of audio is written as a WAV and run through `whisper-cli -t WHISPER_THREADS -l en -np`. `parseWhisper()` turns `[hh:mm:ss.mmm --> …] text` lines into cues offset by the chunk start, dropping `[BLANK_AUDIO]`-style markers.
+4. The app polls every 2 s with `after`, shows the cue under the current time in an overlay div (not a TextTrack, so not in iOS native fullscreen), and starts a new job after seeking before the job's start or more than 60 s past what's transcribed.
+5. One job at a time; jobs unpolled for 60 s are killed (`captionsIdleTick`).
 
 ## Frontend notes
 

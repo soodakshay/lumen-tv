@@ -1,6 +1,6 @@
-import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { buildApp } from '../src/app.ts';
-import { SEASONS_CACHE_MAX, seasonsCache } from '../src/routes/library.ts';
+import { imageOriginsCache, SEASONS_CACHE_MAX, seasonsCache } from '../src/routes/library.ts';
 import { sql } from '../src/db.ts';
 import { nowSec } from '../src/http.ts';
 import { StalkerClient } from '../src/stalker.ts';
@@ -360,6 +360,42 @@ describe('global search', () => {
 });
 
 describe('image proxy', () => {
+  // Hosts of stored logos/posters are allowed too (the portal's own host always is).
+  let closed = '';
+  beforeAll(async () => {
+    closed = await closedPortUrl();
+    sql.run("INSERT INTO channels (portal_id, id, name, logo) VALUES (?, 'imgch', 'Img', ?), (?, 'imgch2', 'Img2', ?), (?, 'imgch3', 'Img3', 'http://bare-host')", [
+      pid,
+      `${upstream.base}/logos/a.png`,
+      pid,
+      `${closed}/x.png`,
+      pid,
+    ]);
+    imageOriginsCache.at = 0;
+  });
+
+  test('only hosts the portals use: others are refused (no fetching LAN addresses)', async () => {
+    const res = await get(`/api/img?u=${encodeURIComponent('http://192.168.1.1/admin.png')}`);
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ error: 'Not an image host used by your portals' });
+  });
+
+  test('a host added by a sync is found after a reload (at most every 30 s), and the list expires', async () => {
+    const real = Date.now;
+    const url = `/api/img?u=${encodeURIComponent('http://new-cdn.example/p.png')}`;
+    expect((await get(url)).statusCode).toBe(403);
+    sql.run("INSERT INTO vod_items (portal_id, kind, category_id, id, name, poster) VALUES (?, 'vod', 'img', 'imgv', 'Img', 'http://new-cdn.example/p.png')", [pid]);
+    expect((await get(url)).statusCode).toBe(403); // cached
+    Date.now = () => real() + 31_000;
+    try {
+      expect((await get(url)).statusCode).toBe(404); // allowed now (the host doesn't exist)
+      Date.now = () => real() + imageOriginsCache.ttlMs + 60_000;
+      expect((await get(url)).statusCode).toBe(404); // reloaded after expiry, still allowed
+    } finally {
+      Date.now = real;
+    }
+  });
+
   test('proxies images with caching headers', async () => {
     const res = await get(`/api/img?u=${encodeURIComponent(`${portal.base}/logo/1.png`)}`);
     expect(res.statusCode).toBe(200);
@@ -372,11 +408,12 @@ describe('image proxy', () => {
     const cases: [string, number, string][] = [
       ['', 400, 'Invalid url'],
       ['ftp://x/y.png', 400, 'Invalid url'],
+      [`${upstream.base}/elsewhere.png`.replace('127.0.0.1', 'localhost'), 403, 'Not an image host used by your portals'],
       [`${portal.base}/notimage`, 415, 'Not an image'],
       [`${upstream.base}/notype`, 415, 'Not an image'],
       [`${portal.base}/nothing-here`, 404, 'Image not available'],
       [`${upstream.base}/nobody`, 404, 'Image not available'],
-      [`${await closedPortUrl()}/x.png`, 404, 'Image not available'],
+      [`${closed}/x.png`, 404, 'Image not available'],
     ];
     expect((await get('/api/img')).json()).toEqual({ error: 'Invalid url' });
     for (const [u, code, error] of cases) {

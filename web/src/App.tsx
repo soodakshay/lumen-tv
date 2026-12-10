@@ -2,9 +2,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router';
 import { api } from './api';
-import { IconGuide, IconHistory, IconMovie, IconSearch, IconSeries, IconSettings, IconTv } from './components/Icons';
+import { IconDownload, IconGuide, IconHistory, IconMovie, IconSearch, IconSeries, IconSettings, IconTv } from './components/Icons';
 import { PlayerProvider } from './components/PlayerOverlay';
 import { Spinner } from './components/ui';
+import { DownloadsPage } from './pages/DownloadsPage';
 import { GuidePage } from './pages/GuidePage';
 import { HistoryPage } from './pages/HistoryPage';
 import { LivePage } from './pages/LivePage';
@@ -12,6 +13,7 @@ import { PortalForm } from './pages/PortalForm';
 import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { VodPage } from './pages/VodPage';
+import { offline } from './offline';
 import { PortalProvider, usePortal } from './state';
 
 const NAV = [
@@ -20,21 +22,38 @@ const NAV = [
   { to: '/movies', label: 'Movies', icon: <IconMovie /> },
   { to: '/series', label: 'Series', icon: <IconSeries /> },
   { to: '/history', label: 'History', icon: <IconHistory /> },
+  { to: '/downloads', label: 'Downloads', icon: <IconDownload /> },
   { to: '/search', label: 'Search', icon: <IconSearch /> },
   { to: '/settings', label: 'Settings', icon: <IconSettings /> },
 ];
 
 export default function App() {
   const qc = useQueryClient();
-  const auth = useQuery({ queryKey: ['auth'], queryFn: () => api<{ required: boolean; ok: boolean }>('/api/auth') });
+  const auth = useQuery({
+    queryKey: ['auth'],
+    networkMode: 'always',
+    // A server that doesn't answer (e.g. the NUC is off but the VPN is on) shows the offline view instead of a spinner.
+    queryFn: () => api<{ required: boolean; ok: boolean }>('/api/auth', { signal: AbortSignal.timeout(8000) }),
+  });
   useEffect(() => {
     const on = () => qc.invalidateQueries({ queryKey: ['auth'] });
+    // Re-check the server when the connection changes or the app comes back to the front: switches between
+    // the offline view (saved videos) and the full app.
+    const onVisible = () => document.visibilityState === 'visible' && on();
     window.addEventListener('lumen:unauthorized', on);
-    return () => window.removeEventListener('lumen:unauthorized', on);
+    window.addEventListener('online', on);
+    window.addEventListener('offline', on);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('lumen:unauthorized', on);
+      window.removeEventListener('online', on);
+      window.removeEventListener('offline', on);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [qc]);
 
-  if (auth.isLoading) return <Spinner />;
-  if (auth.error) return <div className="empty">Can't reach the Lumen server. ({(auth.error as Error).message})</div>;
+  if (auth.isPending) return <Spinner />;
+  if (auth.error) return <Offline error={auth.error as Error} />;
   if (auth.data?.required && !auth.data.ok) return <Login />;
 
   return (
@@ -60,6 +79,7 @@ export default function App() {
                 <Route path="/movies" element={<RequirePortal><VodPage key="vod" kind="vod" /></RequirePortal>} />
                 <Route path="/series" element={<RequirePortal><VodPage key="series" kind="series" /></RequirePortal>} />
                 <Route path="/history" element={<RequirePortal><HistoryPage /></RequirePortal>} />
+                <Route path="/downloads" element={<DownloadsPage />} />
                 <Route path="/search" element={<RequirePortal><SearchPage /></RequirePortal>} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="/settings/portals/new" element={<PortalForm />} />
@@ -68,6 +88,39 @@ export default function App() {
               </Routes>
             </main>
           </div>
+        </PlayerProvider>
+      </PortalProvider>
+    </BrowserRouter>
+  );
+}
+
+/** Server unreachable (no network, or it's down): offer the videos saved on this device. */
+function Offline({ error }: { error: Error }) {
+  const qc = useQueryClient();
+  const retry = (
+    <button className="btn" onClick={() => qc.invalidateQueries({ queryKey: ['auth'] })}>
+      Try again
+    </button>
+  );
+  if (!offline.list().length) {
+    return (
+      <div className="empty offline-empty">
+        <p>Can't reach the Lumen server. ({error.message})</p>
+        {retry}
+      </div>
+    );
+  }
+  return (
+    <BrowserRouter>
+      <PortalProvider>
+        <PlayerProvider>
+          <main className="main offline-main">
+            <div className="offline-bar">
+              <span>Can't reach the Lumen server.</span>
+              {retry}
+            </div>
+            <DownloadsPage offline />
+          </main>
         </PlayerProvider>
       </PortalProvider>
     </BrowserRouter>

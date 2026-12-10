@@ -37,9 +37,9 @@ resource "shell_script" "vm" {
 
   environment = {
     HOST_DIR  = local.host_dir
-    VM_CPUS   = "1"
+    VM_CPUS   = "4"
     MEMORY_MB = "1024"
-    DISK_MB   = "10240"
+    DISK_MB   = "102400"
   }
 
   lifecycle {

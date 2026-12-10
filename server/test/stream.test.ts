@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vite
 import { buildApp } from '../src/app.ts';
 import { config } from '../src/config.ts';
 import { STB_UA } from '../src/stalker.ts';
-import { cleanupTick, createSession, hasFfmpeg, resetFfmpegCheck, stopAllSessions } from '../src/stream.ts';
+import { cleanupTick, createSession, hasFfmpeg, resetFfmpegCheck, sessionTracks, stopAllSessions, streamTiming } from '../src/stream.ts';
 import { closedPortUrl, startUpstream, tmpDir, waitFor } from './helpers/feat-util.ts';
 import { startMockPortal } from './helpers/mockPortal.ts';
 
@@ -16,12 +16,26 @@ const scratch = tmpDir();
 const headers = { 'User-Agent': STB_UA, 'X-User-Agent': 'Model: MAG250; Link: WiFi', Cookie: 'mac=x' };
 
 let slowClosed = false;
+/** /flaky.m3u8 answers 404 this many more times, then serves a playlist. */
+let flakyLeft = 0;
 /** Upstream for edge cases: echoes request headers and serves odd responses. */
 const upstream = await startUpstream((req, res) => {
   const u = new URL(req.url!, 'http://x');
   if (u.pathname === '/empty') {
     res.writeHead(204, { etag: '"e1"', 'last-modified': 'Wed, 01 Jan 2025 00:00:00 GMT' });
     return res.end();
+  }
+  if (u.pathname === '/flaky.m3u8') {
+    if (flakyLeft-- > 0) {
+      res.writeHead(404);
+      return res.end('not yet');
+    }
+    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+    return res.end('#EXTM3U\n#EXTINF:2,\nseg.ts\n');
+  }
+  if (u.pathname === '/down.m3u8') {
+    res.writeHead(503);
+    return res.end('busy');
   }
   if (u.pathname === '/plain.m3u8') {
     res.writeHead(200, { 'content-type': 'text/plain' });
@@ -57,6 +71,8 @@ afterEach(() => {
   stopAllSessions();
   delete process.env.FAKE_FFMPEG;
   delete process.env.FAKE_FFMPEG_ARGS;
+  delete process.env.FAKE_FFMPEG_AUDIO;
+  delete process.env.FAKE_FFMPEG_RUNS;
   config.ffmpegPath = realFfmpeg;
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -147,6 +163,38 @@ describe('createSession mode detection', () => {
     expect(gone.json()).toEqual({ error: 'Stream session expired' });
     expect((await get(second.url)).statusCode).toBe(200);
     expect((await get(other.url)).statusCode).toBe(200);
+  });
+});
+
+describe('first playlist retry (provider not ready yet)', () => {
+  afterEach(() => {
+    streamTiming.firstPlaylistRetryMs = [];
+  });
+
+  test('a 404 on the first playlist is retried until it works', async () => {
+    streamTiming.firstPlaylistRetryMs = [1, 1, 1];
+    flakyLeft = 2;
+    const r = await createSession({ portalId: nextPid(), upstream: `${upstream.base}/flaky.m3u8`, headers, live: false });
+    const res = await get(r.url);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain('#EXTM3U');
+  });
+
+  test('gives up after the last retry (5xx too)', async () => {
+    streamTiming.firstPlaylistRetryMs = [1, 1];
+    const r = await createSession({ portalId: nextPid(), upstream: `${upstream.base}/down.m3u8`, headers, live: false });
+    const res = await get(r.url);
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: 'Upstream responded HTTP 503' });
+  });
+
+  test('other errors are not retried', async () => {
+    streamTiming.firstPlaylistRetryMs = [5000];
+    const r = await createSession({ portalId: nextPid(), upstream: `${portal.base}/live/hls/5.m3u8`, headers: { Cookie: 'x' }, live: true });
+    const t = Date.now();
+    const res = await get(r.url); // the mock answers 403 without the STB user agent
+    expect(res.statusCode).toBe(502);
+    expect(Date.now() - t).toBeLessThan(2000);
   });
 });
 
@@ -477,4 +525,113 @@ describe('cleanupTick', () => {
     cleanupTick(Date.now() + 6 * 3600_000 + 1000);
     expect(await alive(hls.sessionId)).toBe(false);
   });
+});
+
+describe('audio tracks (remux)', () => {
+  const runsFile = () => {
+    const f = path.join(scratch, `runs-${Math.random().toString(36).slice(2)}.log`);
+    process.env.FAKE_FFMPEG_RUNS = f;
+    return f;
+  };
+  const runs = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]) : []);
+  const audioMap = (args: string[]) => args[args.lastIndexOf('-map') + 1];
+  const movie = `${portal.base}/movie/x.mkv`;
+
+  test('without a preference the first audio plays and the tracks are listed', async () => {
+    const f = runsFile();
+    process.env.FAKE_FFMPEG_AUDIO = 'fre,eng';
+    const r = await createSession({ portalId: nextPid(), upstream: movie, headers, live: false });
+    expect((await get(r.url)).statusCode).toBe(200);
+    const t = await sessionTracks(r.sessionId);
+    expect(t).toEqual({
+      native: false,
+      selected: 0,
+      audio: [
+        { index: 0, language: 'fre', title: null, codec: 'ac3', channels: '5.1(side)' },
+        { index: 1, language: 'eng', title: null, codec: 'ac3', channels: '5.1(side)' },
+      ],
+    });
+    expect(runs(f).map(audioMap)).toEqual(['0:a:0?']);
+    expect(runs(f)[0]).toEqual(expect.arrayContaining(['-loglevel', 'info', '-nostats']));
+  });
+
+  test('the preferred language restarts ffmpeg once on that track before the playlist is served', async () => {
+    const f = runsFile();
+    process.env.FAKE_FFMPEG_AUDIO = 'fre,eng';
+    const r = await createSession({ portalId: nextPid(), upstream: movie, headers, live: false, language: 'eng' });
+    const pl = await get(r.url);
+    expect(pl.statusCode).toBe(200);
+    expect((await get(`/stream/${r.sessionId}/seg00000.ts`)).body).toBe('SEGMENT0');
+    expect(runs(f).map(audioMap)).toEqual(['0:a:0?', '0:a:1?']);
+    expect((await sessionTracks(r.sessionId)).selected).toBe(1);
+    // The first run's folder is gone; only the restarted one remains.
+    const dirs = runs(f).map((a) => path.dirname(a[a.length - 1]));
+    await waitFor(() => !fs.existsSync(dirs[0]), 5000, 'old dir removed');
+    expect(fs.existsSync(dirs[1])).toBe(true);
+  });
+
+  test('no restart when the preferred language is first or missing; an explicit choice wins', async () => {
+    for (const [audio, language, choice, want] of [
+      ['eng,fre', 'eng', undefined, ['0:a:0?']],
+      ['fre,-', 'eng', undefined, ['0:a:0?']],
+      ['fre,eng', 'eng', 0, ['0:a:0?']],
+      ['fre,eng', undefined, 1, ['0:a:1?']],
+    ] as const) {
+      const f = runsFile();
+      process.env.FAKE_FFMPEG_AUDIO = audio;
+      const r = await createSession({ portalId: nextPid(), upstream: movie, headers, live: false, language, audio: choice });
+      expect((await get(r.url)).statusCode).toBe(200);
+      expect(runs(f).map(audioMap)).toEqual(want);
+      expect((await sessionTracks(r.sessionId)).selected).toBe(choice ?? 0);
+    }
+  });
+
+  test('tracks: other modes are native; no listing or no audio → empty; unknown session → 410', async () => {
+    const hls = await createSession({ portalId: nextPid(), upstream: `${portal.base}/x/index.m3u8`, headers, live: false });
+    expect(await sessionTracks(hls.sessionId)).toEqual({ native: true, audio: [], selected: null });
+
+    process.env.FAKE_FFMPEG_AUDIO = 'none';
+    const quiet = await createSession({ portalId: nextPid(), upstream: movie, headers, live: true, language: 'eng' });
+    expect(await sessionTracks(quiet.sessionId, 300)).toEqual({ native: false, audio: [], selected: null });
+
+    process.env.FAKE_FFMPEG = 'fail';
+    const dead = await createSession({ portalId: nextPid(), upstream: movie, headers, live: false, language: 'eng' });
+    expect((await get(dead.url)).statusCode).toBe(502); // ended before listing: not left waiting
+    expect((await sessionTracks(dead.sessionId)).audio).toEqual([]);
+
+    const res = await app.inject('/api/streams/nope/tracks');
+    expect(res.statusCode).toBe(410);
+  });
+
+  test('a playlist request waits at most 25 s for the listing', async () => {
+    process.env.FAKE_FFMPEG_AUDIO = 'none';
+    const r = await createSession({ portalId: nextPid(), upstream: movie, headers, live: false, language: 'eng' });
+    streamTiming.listingWaitMs = 300;
+    try {
+      expect((await get(r.url)).statusCode).toBe(200);
+    } finally {
+      streamTiming.listingWaitMs = 25_000;
+    }
+  });
+
+  test('a killed first run (replaced) leaves the session running', async () => {
+    process.env.FAKE_FFMPEG_AUDIO = 'fre,eng';
+    const r = await createSession({ portalId: nextPid(), upstream: movie, headers, live: false, language: 'eng' });
+    expect((await get(r.url)).statusCode).toBe(200);
+    await new Promise((res) => setTimeout(res, 200)); // the killed process's exit has been handled
+    expect((await get(r.url)).statusCode).toBe(200);
+  });
+});
+
+test('a failed remux reports the error without the provider link (it carries the access token)', async () => {
+  process.env.FAKE_FFMPEG_FAIL_ONCE = path.join(scratch, `once-${Date.now()}`);
+  try {
+    const r = await createSession({ portalId: nextPid(), upstream: `${portal.base}/movie/x.mkv`, headers, live: false });
+    const res = await get(r.url);
+    expect(res.statusCode).toBe(502);
+    expect(res.json().error).toBe("The provider didn't open the stream (Operation timed out).");
+    expect(res.body).not.toContain('SECRET');
+  } finally {
+    delete process.env.FAKE_FFMPEG_FAIL_ONCE;
+  }
 });

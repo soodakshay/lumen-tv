@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { vi } from 'vitest';
 import { PlayerProvider } from '../src/components/PlayerOverlay';
 import { PortalProvider } from '../src/state';
-import type { Channel, Portal } from '../src/types';
+import type { Channel, Download, Portal } from '../src/types';
 
 export interface ApiCall {
   method: string;
@@ -134,6 +134,27 @@ export function makeChannel(i: number, over: Partial<Channel> = {}): Channel {
     now_title: `Show on ${i + 1}`,
     now_start: now - 600,
     now_stop: now + 600,
+    ...over,
+  };
+}
+
+export function makeDownload(over: Partial<Download> = {}): Download {
+  return {
+    id: 'd1',
+    portalId: 1,
+    kind: 'vod',
+    itemId: 'm1',
+    title: 'Movie 1',
+    subtitle: null,
+    poster: null,
+    data: null,
+    request: { kind: 'vod', id: 'm1' },
+    status: 'ready',
+    progress: 1,
+    bytes: 1_500_000_000,
+    duration: 5400,
+    error: null,
+    createdAt: 1,
     ...over,
   };
 }

@@ -243,6 +243,19 @@ describe('LivePage', () => {
     expect(plays(calls)).toEqual([]);
   });
 
+  test('"Try again" after a playback error replays the current channel', async () => {
+    const calls = mockApi(baseRoutes());
+    renderWithProviders(<LivePage />);
+    fireEvent.click((await screen.findByText('Channel 2')).closest('.ch-row')!);
+    await waitFor(() => expect(plays(calls)).toEqual(['101']));
+    const v = document.querySelector('video')!;
+    await waitFor(() => expect(v.getAttribute('src')).toBeTruthy());
+    Object.defineProperty(v, 'error', { configurable: true, value: { code: 4 } });
+    fireEvent.error(v);
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(plays(calls)).toEqual(['101', '101']));
+  });
+
   describe('fullscreen', () => {
     const docProps = ['fullscreenElement', 'fullscreenEnabled', 'exitFullscreen'] as const;
     afterEach(() => {

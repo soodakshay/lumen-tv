@@ -140,7 +140,8 @@ describe('movies with separately listed files (has_files)', () => {
     const res = await play({ kind: 'vod', id: 'm2', start: 60 });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ seek: 60 });
-    expect(linkRequests().map((q) => q.cmd)).toEqual(['/media/m2.mpg', '/media/file_f2.mpg']);
+    // Movies send no episode number.
+    expect(linkRequests().map((q) => [q.cmd, q.series])).toEqual([['/media/m2.mpg', ''], ['/media/file_f2.mpg', '']]);
     const list = portal.requests.find((r) => r.query.action === 'get_ordered_list' && r.query.movie_id)!.query;
     expect(list).toMatchObject({ type: 'vod', movie_id: 'm2', season_id: '0', episode_id: '0', p: '1' });
   });
@@ -159,7 +160,7 @@ describe('episodes listed with files (has_files portals)', () => {
     const res = await play({ kind: 'episode', seriesKind: 'vod', seriesId: 'show', episode: 3, seasonId: 's1', episodeId: 'e9', start: 30 });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ seek: 30 });
-    expect(linkRequests().map((q) => q.cmd)).toEqual(['/media/file_f9.mpg']);
+    expect(linkRequests().map((q) => [q.cmd, q.series])).toEqual([['/media/file_f9.mpg', '3']]);
     const list = portal.requests.find((r) => r.query.movie_id)!.query;
     expect(list).toMatchObject({ movie_id: 'show', season_id: 's1', episode_id: 'e9' });
   });
@@ -169,12 +170,42 @@ describe('episodes listed with files (has_files portals)', () => {
     portal.state.vodFiles = { 'show:e9': [{ id: 'f1' }] };
     const res = await play({ kind: 'episode', seriesKind: 'series', seriesId: 'show', cmd: 'old', episode: 1, episodeId: 'e9' });
     expect(res.statusCode).toBe(200);
-    expect(linkRequests().map((q) => q.cmd)).toEqual(['old', '/media/file_f1.mpg']);
+    expect(linkRequests().map((q) => [q.cmd, q.series])).toEqual([['old', '1'], ['/media/file_f1.mpg', '1']]);
   });
 
   test('neither cmd nor episode id → 400', async () => {
     const res = await play({ kind: 'episode', seriesKind: 'vod', seriesId: 'show', episode: 1 });
     expect(res.statusCode).toBe(400);
     expect(res.json()).toEqual({ error: 'Missing episode cmd' });
+  });
+});
+
+const inject = (method: 'PUT', url: string, payload?: object) => app.inject({ method, url, payload });
+
+describe('audio choice', () => {
+  afterEach(() => {
+    sql.run("DELETE FROM settings WHERE key = 'audioLanguage'");
+    delete process.env.FAKE_FFMPEG_AUDIO;
+  });
+
+  test('audioLanguage setting: validated, then remuxed streams prefer it; an explicit track wins', async () => {
+    expect((await inject('PUT', '/api/settings', { audioLanguage: 'klingon' })).statusCode).toBe(400);
+    expect((await inject('PUT', '/api/settings', { audioLanguage: 'toString' })).statusCode).toBe(400);
+    expect((await inject('PUT', '/api/settings', { audioLanguage: 'eng' })).json()).toMatchObject({ audioLanguage: 'eng' });
+    process.env.FAKE_FFMPEG_AUDIO = 'fre,eng';
+    portal.state.responses['itv.create_link'] = { cmd: '' }; // falls back to http://localhost/ch/101 → remuxed
+    const auto = (await play({ kind: 'live', id: '101' })).json();
+    expect((await app.inject(`/api/streams/${auto.sessionId}/tracks`)).json()).toMatchObject({ native: false, selected: 1 });
+    const pick = (await play({ kind: 'live', id: '101', audio: 0 })).json();
+    expect((await app.inject(`/api/streams/${pick.sessionId}/tracks`)).json()).toMatchObject({ selected: 0 });
+    expect((await inject('PUT', '/api/settings', { audioLanguage: '' })).json()).toMatchObject({ audioLanguage: '' });
+  });
+
+  test('audio must be a track number', async () => {
+    for (const audio of [-1, 1.5, 'x']) {
+      const res = await play({ kind: 'live', id: '101', audio });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ error: 'audio must be a track number' });
+    }
   });
 });

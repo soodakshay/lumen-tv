@@ -4,20 +4,22 @@ All JSON. Errors: `{ "error": "message" }` with an HTTP status (400 validation, 
 
 Static: client routes (e.g. `/live`) return `index.html`; unknown `/api/*`, `/stream/*` and `/assets/*` paths return a JSON 404.
 
-When `APP_PASSWORD` is set, everything under `/api/*` (except `/api/auth*`) and `/stream/*` requires the `lumen_auth` cookie.
+When `APP_PASSWORD` is set, everything under `/api/*` (except `/api/auth*`) requires the `lumen_auth` cookie. Two exceptions let AirPlay receivers (which don't have the cookie) fetch video:
+- `/stream/<sid>/…`: the random, short-lived session id is the key (unknown or ended ids → 410). Starting a session (`POST /api/p/:pid/play`) still needs the cookie.
+- `/api/downloads/:id/file?exp=…&sig=…`: a signed link from `GET /api/downloads/:id/link`, valid for 12 hours.
 
 ## Auth
 | Method | Path | Body / query | Response |
 | --- | --- | --- | --- |
 | GET | `/api/auth` | | `{required, ok}` |
-| POST | `/api/auth/login` | `{password}` | `{ok}` + sets cookie |
+| POST | `/api/auth/login` | `{password}` | `{ok}` + sets cookie (`Secure` over HTTPS). 401 wrong password; 429 after 10 wrong ones in 15 min from one address. |
 | POST | `/api/auth/logout` | | `{ok}` + clears cookie |
 
 ## Server, settings, portals
 | Method | Path | Body / query | Response |
 | --- | --- | --- | --- |
 | GET | `/api/status` | | `{ffmpeg: bool, settings}` |
-| PUT | `/api/settings` | `{epgHours: 3..168}` | settings |
+| PUT | `/api/settings` | `{epgHours?: 3..168, audioLanguage?: '' \| 'eng' \| 'fre' \| … (server/src/tracks.ts LANGUAGES), downloadConcurrency?: 1..3, downloadWindow?: {start, end} \| null, deleteAfterSaveOffline?: bool, autoDeleteWatchedDays?: 0\|1\|3\|7\|30}` (download hours: different whole hours 0–23, server time; `start > end` wraps past midnight; null = any time. `deleteAfterSaveOffline`: the app deletes the server download once Save offline finishes. `autoDeleteWatchedDays`: ready downloads watched to the end (history position/duration ≥ 0.95) are deleted that many days later; 0 = off) | settings (raising `downloadConcurrency` starts queued downloads at once) · 400 out of range |
 | GET | `/api/portals` | | `Portal[]` (no password; `has_password`, `sync` state) |
 | GET | `/api/portals/:id` | | `Portal` |
 | POST | `/api/portals/test` | portal fields | `{ok, apiUrl, serial, expiry, liveGroups}` — nothing saved |
@@ -40,7 +42,7 @@ When `APP_PASSWORD` is set, everything under `/api/*` (except `/api/auth*`) and 
 | GET | `/api/p/:pid/:kind/items/:id` | | item detail (no `cmd`) |
 | GET | `/api/p/:pid/:kind/items/:id/seasons` | | `[{id, name, episodes: [{num, name, cmd}]}]` |
 | GET | `/api/p/:pid/search` | `q` (≥2 chars) | `{live, vod, series}` |
-| GET | `/api/img` | `u` (http/https image URL) | proxied image (for http logos on https pages) |
+| GET | `/api/img` | `u` (http/https image URL) | proxied image (for http logos on https pages). Only hosts of the portals and of stored logos/posters: others → 403. |
 
 ## User data
 | Method | Path | Body / query | Response |
@@ -56,7 +58,8 @@ When `APP_PASSWORD` is set, everything under `/api/*` (except `/api/auth*`) and 
 ## Playback
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
-| POST | `/api/p/:pid/play` | `{kind:'live', id}` · `{kind:'vod', id, start?}` · `{kind:'episode', seriesKind, seriesId, cmd, episode, start?}` · `{kind:'catchup', channelId, programId}` | `{sessionId, url, type: 'hls'\|'file'\|'ts', offset, seek}` |
+| POST | `/api/p/:pid/play` | `{kind:'live', id}` · `{kind:'vod', id, start?}` · `{kind:'episode', seriesKind, seriesId, cmd, episode, start?}` · `{kind:'catchup', channelId, programId}`; any of them may add `audio: n` (input audio track, server-converted streams) | `{sessionId, url, type: 'hls'\|'file'\|'ts', offset, seek}` |
+| GET | `/api/streams/:sid/tracks` | | `{native, audio: [{index, language, title, codec, channels}], selected}`. Server-converted (remux) streams only; others answer `{native: true, audio: [], selected: null}` and the player reads the tracks itself. Waits up to 20 s for ffmpeg's input listing. 410 unknown session. |
 | GET | `/stream/:sid/index.m3u8` | | HLS playlist (proxied or ffmpeg output) |
 | GET | `/stream/:sid/r?u=<base64url>` | | proxied HLS sub-resource (segment, key, variant playlist). Only origins this session's playlists referenced are allowed; anything else → 403. |
 | GET | `/stream/:sid/segNNNNN.ts` | | ffmpeg segment |
@@ -64,3 +67,46 @@ When `APP_PASSWORD` is set, everything under `/api/*` (except `/api/auth*`) and 
 | GET | `/stream/:sid/live.ts` | | raw TS passthrough |
 
 Player contract: play `url`; if `seek > 0` seek there after metadata; report progress as `offset + currentTime`.
+
+### Live captions
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/captions` | | `{available}`: the whisper model is installed |
+| POST | `/api/captions` | `{downloadId, from?}` or `{sessionId, from?}` (seconds) | `{id}`. Stops any other caption job first (one at a time). 503 not installed, 404 download not ready / session unknown or live TV, 400 neither id. |
+| GET | `/api/captions/:id?after=<s>` | | `{status: 'running'\|'done'\|'failed', error, from, at, cues: [{start, end, text}]}`: cues ending after `after`; `at` = transcribed up to (video seconds). 404 once stopped. |
+| DELETE | `/api/captions/:id` | | `{ok}`. Jobs not polled for 60 s stop on their own. |
+
+## Downloads
+
+| Method | Path | Body / query | Response |
+| --- | --- | --- | --- |
+| GET | `/api/downloads` | | `{items: Download[], freeBytes, reserveBytes, window, deleteAfterSaveOffline, autoDeleteWatchedDays}` (`window` = download hours or null; the last two are the space settings; all portals, newest first; `freeBytes` null if unknown; `reserveBytes` = space always kept free) |
+| POST | `/api/p/:pid/downloads` | `{request: {kind:'vod', id} \| {kind:'episode', …play body}, itemId, title, subtitle?, poster?, data?}` | `Download`. Adding an existing item returns it; a failed one is re-queued. 400 for other kinds or missing itemId/title, 404 unknown portal, 507 when free space is already below the reserve. |
+| GET | `/api/downloads/:id/link` | | `{url}`: the file URL, signed when a password is set (works without the cookie for 12 h; used for playback so AirPlay works) · 404 unless ready |
+| POST | `/api/downloads/:id/retry` | | `Download` (re-queued if it had failed) · 404 |
+| DELETE | `/api/downloads/:id` | | `{ok}`. Cancels a running download and removes the file · 404 |
+| GET | `/api/downloads/:id/file` | `Range` (single range), `?dl=1` | `video/mp4` (200/206/416). `dl=1` adds `Content-Disposition: attachment`. 404 unless ready. |
+
+`Download` = `{id, portalId, kind: 'vod'|'episode'|'recording', itemId, startAt, endAt (recordings; else null), title, subtitle, waiting (queued but outside the download hours), poster, data, request, status: 'queued'|'downloading'|'ready'|'failed', progress (0–1 or null), bytes, speed (bytes/s while downloading, else null), duration (s), error, createdAt}`. `error` is also set to `Retrying: …` on a `downloading` row between automatic tries.
+
+`POST /api/downloads/:id/start` starts a queued download now, outside the download hours (in memory only) · 404.
+
+### Recordings (live TV)
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| POST | `/api/p/:pid/recordings` | `{channelId, start, end, title, subtitle?, poster?}` (unix seconds; a start in the past = now; at most 8 h) | `Download` with `kind: 'recording'`, `status: 'scheduled'` (or `'downloading'` = recording now). The same channel + start twice returns the existing one. 400 bad times / missing title, 404 portal or channel, 507 disk at the reserve. |
+| POST | `/api/downloads/:id/stop` | | `{download}`: a running recording stops and keeps what it has (then `ready`); a scheduled one is cancelled (`download: null`). 404 not a recording. |
+
+Recordings can't be retried (`POST …/retry` → 400). Delete (`DELETE /api/downloads/:id`) throws a recording away at any stage.
+
+### Followed shows (auto-download new episodes)
+
+| Method | Path | Body | Returns |
+| --- | --- | --- | --- |
+| GET | `/api/follows` | | `Follow[]` (newest first) |
+| POST | `/api/p/:pid/follows` | `{kind: 'series'\|'vod', seriesId, title, poster?}` | `Follow`. Episodes already out are remembered, not downloaded. Following again returns the existing one. 400 bad body, 404 unknown portal or show |
+| DELETE | `/api/p/:pid/follows/:kind/:seriesId` | | `{ok}` · 404 |
+| POST | `/api/follows/check` | | `{queued}`: checks every followed show now and queues new episodes |
+
+`Follow` = `{portalId, kind, seriesId, title, poster, episodes (seen so far), createdAt, checkedAt, error (last check's failure or null)}`. The server also checks 1 minute after start and every 6 hours.

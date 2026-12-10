@@ -1,7 +1,8 @@
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 
-const KEYS = ['PORT', 'HOST', 'DATA_DIR', 'WEB_DIST', 'APP_PASSWORD', 'FFMPEG_PATH'] as const;
+const KEYS = ['PORT', 'HOST', 'DATA_DIR', 'WEB_DIST', 'APP_PASSWORD', 'FFMPEG_PATH', 'DOWNLOAD_MIN_FREE_GB', 'WHISPER_PATH', 'WHISPER_MODEL', 'WHISPER_THREADS'] as const;
 const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
 const root = path.resolve(import.meta.dirname, '../..');
 
@@ -28,6 +29,10 @@ test('defaults when no env vars are set', async () => {
     webDist: path.join(root, 'web/dist'),
     appPassword: '',
     ffmpegPath: 'ffmpeg',
+    whisperPath: 'whisper-cli',
+    whisperModel: '/opt/whisper/ggml-base.en.bin',
+    whisperThreads: os.availableParallelism(),
+    downloadMinFreeGb: 5,
   });
 });
 
@@ -38,6 +43,10 @@ test('env vars override every setting (relative paths are resolved)', async () =
   process.env.WEB_DIST = '/abs/web';
   process.env.APP_PASSWORD = 'hunter2';
   process.env.FFMPEG_PATH = '/usr/local/bin/ffmpeg';
+  process.env.DOWNLOAD_MIN_FREE_GB = '10';
+  process.env.WHISPER_PATH = '/w/cli';
+  process.env.WHISPER_MODEL = '/w/m.bin';
+  process.env.WHISPER_THREADS = '3.7';
   const config = await loadConfig();
   expect(config).toEqual({
     port: 9000,
@@ -46,11 +55,31 @@ test('env vars override every setting (relative paths are resolved)', async () =
     webDist: path.resolve('/abs/web'),
     appPassword: 'hunter2',
     ffmpegPath: '/usr/local/bin/ffmpeg',
+    whisperPath: '/w/cli',
+    whisperModel: '/w/m.bin',
+    whisperThreads: 3,
+    downloadMinFreeGb: 10,
   });
+});
+
+test('an invalid download reserve falls back to 5 GB', async () => {
+  for (const v of ['abc', '-1']) {
+    process.env.DOWNLOAD_MIN_FREE_GB = v;
+    expect((await loadConfig()).downloadMinFreeGb).toBe(5);
+  }
+  process.env.DOWNLOAD_MIN_FREE_GB = '0';
+  expect((await loadConfig()).downloadMinFreeGb).toBe(0);
 });
 
 test('config is a mutable object', async () => {
   const config = await loadConfig();
   config.appPassword = 'changed';
   expect(config.appPassword).toBe('changed');
+});
+
+test('an invalid whisper thread count means all CPUs', async () => {
+  for (const v of ['abc', '0']) {
+    process.env.WHISPER_THREADS = v;
+    expect((await loadConfig()).whisperThreads).toBe(os.availableParallelism());
+  }
 });

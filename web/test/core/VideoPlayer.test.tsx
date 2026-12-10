@@ -167,6 +167,19 @@ describe('progressive files', () => {
     setMedia(video(), { error: { code: 99 } });
     fireEvent.error(video());
     expect(screen.getByText('Playback error')).toBeInTheDocument();
+    // No retry handler: no button.
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  test('"not supported" explains it may be a load failure, and offers Try again', async () => {
+    const onRetry = vi.fn();
+    render(<VideoPlayer source={src({ type: 'file' })} onRetry={onRetry} />);
+    await waitFor(() => expect(play).toHaveBeenCalled());
+    setMedia(video(), { error: { code: 4 } });
+    fireEvent.error(video());
+    expect(screen.getByText("Couldn't load this stream. The provider may be busy, or the format isn't supported on this device.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
   test('refused autoplay just clears the spinner', async () => {
@@ -265,7 +278,7 @@ describe('HLS', () => {
   ])('setup failures throwing %s are shown', async (_n, thrown, message) => {
     libs.state.hlsThrow = thrown;
     render(<VideoPlayer source={src()} />);
-    expect(await screen.findByText(message)).toHaveClass('video-error');
+    expect((await screen.findByText(message)).closest('.video-error')).not.toBeNull();
   });
 
   test('unmounting before hls.js loads does not start playback', async () => {

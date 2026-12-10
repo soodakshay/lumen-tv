@@ -8,6 +8,8 @@ interface Props {
   /** position/duration in seconds (includes any server-side start offset) */
   onTime?: (position: number, duration: number) => void;
   onEnded?: () => void;
+  /** Shown as "Try again" on errors: the caller asks the portal for a fresh link. */
+  onRetry?: () => void;
   children?: ReactNode;
 }
 
@@ -15,14 +17,15 @@ const MEDIA_ERRORS: Record<number, string> = {
   1: 'Playback aborted',
   2: 'Network error while loading the stream',
   3: 'This stream could not be decoded on this device',
-  4: 'This stream format is not supported on this device',
+  // Safari also reports a stream that failed to load (e.g. the provider answered 404) as "not supported".
+  4: "Couldn't load this stream. The provider may be busy, or the format isn't supported on this device.",
 };
 
 /**
  * Plays HLS natively on Safari/iOS (AirPlay, PiP, lock screen), via hls.js elsewhere,
  * raw MPEG-TS via mpegts.js (desktop only), and progressive files directly.
  */
-export function VideoPlayer({ source, videoRef, live, onTime, onEnded, children }: Props) {
+export function VideoPlayer({ source, videoRef, live, onTime, onEnded, onRetry, children }: Props) {
   const innerRef = useRef<HTMLVideoElement>(null);
   const ref = videoRef ?? innerRef;
   const [error, setError] = useState<string | null>(null);
@@ -129,9 +132,25 @@ export function VideoPlayer({ source, videoRef, live, onTime, onEnded, children 
   return (
     <div className="video-wrap">
       {/* No native control bar until there is something to play (an empty one just clutters the idle player). */}
-      <video ref={ref} playsInline controls={Boolean(source)} preload="auto" />
+      <video
+        ref={ref}
+        playsInline
+        controls={Boolean(source)}
+        preload="auto"
+        // AirPlay allowed; Safari switches to picture in picture when you leave the app while it plays.
+        {...{ 'x-webkit-airplay': 'allow', autopictureinpicture: 'true' }}
+      />
       {loading && !error && <div className="video-spinner" aria-label="Loading" />}
-      {error && <div className="video-error">{error}</div>}
+      {error && (
+        <div className="video-error">
+          <span>{error}</span>
+          {onRetry && (
+            <button className="btn" onClick={onRetry}>
+              Try again
+            </button>
+          )}
+        </div>
+      )}
       {children}
     </div>
   );

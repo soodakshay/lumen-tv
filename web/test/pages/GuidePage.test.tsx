@@ -211,8 +211,8 @@ describe('GuidePage', () => {
   });
 
   describe('program sheet', () => {
-    async function openSheet(channel: Channel, program: Program) {
-      const calls = mockApi(routes({ 'GET /api/p/1/live/channels': [channel], 'GET /api/p/1/epg': { [channel.id]: [program] } }));
+    async function openSheet(channel: Channel, program: Program, extra: Record<string, unknown> = {}) {
+      const calls = mockApi(routes({ 'GET /api/p/1/live/channels': [channel], 'GET /api/p/1/epg': { [channel.id]: [program] }, ...extra }));
       renderWithProviders(<GuidePage />);
       const label = program.title ?? '';
       const block = label
@@ -271,6 +271,80 @@ describe('GuidePage', () => {
       fireEvent.click(within(dialog).getByText('Watch channel'));
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       await waitFor(() => expect(plays(calls)).toEqual([{ kind: 'live', id: '100' }]));
+    });
+
+    test('Record: schedules a future program (a minute early, two late), shows it, and can cancel it', async () => {
+      const t = now();
+      const p = prog(t + 1800, t + 3600, { title: 'Tonight' });
+      let items: unknown[] = [];
+      let fail = false;
+      const { calls, dialog } = await openSheet(makeChannel(0, { logo: '/l.png' }), p, {
+        'GET /api/downloads': () => ({ items, freeBytes: null }),
+        'POST /api/p/1/recordings': (c: ApiCall) => {
+          if (fail) return reply(507, { error: 'Not enough free space' });
+          const b = c.body as Record<string, number>;
+          items = [{ id: 'r1', kind: 'recording', portalId: 1, status: 'scheduled', request: { kind: 'live', id: '100' }, startAt: b.start, endAt: b.end, createdAt: t }];
+          return items[0];
+        },
+        'POST /api/downloads/r1/stop': () => {
+          items = [];
+          return { download: null };
+        },
+      });
+      fireEvent.click(await within(dialog).findByRole('button', { name: /Record/ }));
+      expect(await within(dialog).findByText('Recording scheduled')).toBeInTheDocument();
+      expect(calls.find((c) => c.path === '/api/p/1/recordings')!.body).toEqual({
+        channelId: '100',
+        start: p.start - 60,
+        end: p.stop + 120,
+        title: 'Tonight',
+        subtitle: expect.stringMatching(/^Channel 1 · .+, .+$/),
+        poster: '/l.png',
+      });
+      fireEvent.click(within(dialog).getByText('Cancel recording'));
+      await within(dialog).findByRole('button', { name: /Record/ });
+      fail = true;
+      fireEvent.click(within(dialog).getByRole('button', { name: /Record/ }));
+      expect(await within(dialog).findByText('Not enough free space')).toBeInTheDocument();
+    });
+
+    test('Record on the current program: recording now; a recorded one; past programs have no Record', async () => {
+      const t = now();
+      const ch = makeChannel(0, { name: '' as string });
+      const p = prog(t - 600, t + 600, { title: null });
+      const items = [
+        { id: 'other', kind: 'recording', portalId: 1, status: 'downloading', request: { kind: 'live', id: 'zz' }, startAt: t - 700, endAt: t + 800, createdAt: t },
+        { id: 'old', kind: 'recording', portalId: 1, status: 'scheduled', request: { kind: 'live', id: '100' }, startAt: null, endAt: null, createdAt: t },
+        { id: 'failed', kind: 'recording', portalId: 1, status: 'failed', request: { kind: 'live', id: '100' }, startAt: t - 700, endAt: t + 800, createdAt: t },
+        { id: 'r', kind: 'recording', portalId: 1, status: 'downloading', request: { kind: 'live', id: '100' }, startAt: t - 300, endAt: t + 800, createdAt: t - 300 },
+      ];
+      const { dialog } = await openSheet(ch, p, { 'GET /api/downloads': { items, freeBytes: null } });
+      expect(await within(dialog).findByText(/Recording now \(in Downloads\)/)).toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: /Record/ })).toBeNull();
+    });
+
+    test('a finished recording, and no Record after a program ended', async () => {
+      const t = now();
+      const p = prog(t + 600, t + 1200, { title: 'Later' });
+      const items = [{ id: 'r', kind: 'recording', portalId: 1, status: 'ready', request: { kind: 'live', id: '100' }, startAt: p.start - 60, endAt: p.stop + 120, createdAt: t }];
+      const { dialog } = await openSheet(makeChannel(0), p, { 'GET /api/downloads': { items, freeBytes: null } });
+      expect(await within(dialog).findByText(/Recorded \(in Downloads\)/)).toBeInTheDocument();
+    });
+
+    test('an untitled program is recorded under the channel name', async () => {
+      const t = now();
+      const { calls, dialog } = await openSheet(makeChannel(0), prog(t + 600, t + 1200, { title: null }), {
+        'GET /api/downloads': { items: [], freeBytes: null },
+        'POST /api/p/1/recordings': { id: 'r' },
+      });
+      fireEvent.click(await within(dialog).findByRole('button', { name: /Record/ }));
+      await waitFor(() => expect(calls.find((c) => c.path === '/api/p/1/recordings')!.body).toMatchObject({ title: 'Channel 1' }));
+    });
+
+    test('no Record for a program that has ended', async () => {
+      const t = now();
+      const { dialog } = await openSheet(makeChannel(0), prog(t - 3600, t - 1800, { title: 'Gone' }));
+      expect(within(dialog).queryByRole('button', { name: /Record/ })).toBeNull();
     });
 
     test('a future program can be closed without playing', async () => {

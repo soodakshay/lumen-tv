@@ -139,3 +139,18 @@ describe('routes and static build', () => {
     await app.close();
   });
 });
+
+test('every response carries the security headers (no framing, no sniffing, same-origin referrers)', async () => {
+  config.webDist = web;
+  const app = await buildApp({ logger: false });
+  for (const url of ['/', '/api/auth', '/assets/x.js', '/nope/missing']) {
+    const res = await app.inject(url);
+    expect(res.headers, url).toMatchObject({
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'content-security-policy': "frame-ancestors 'none'",
+      'referrer-policy': 'same-origin',
+    });
+  }
+  await app.close();
+});

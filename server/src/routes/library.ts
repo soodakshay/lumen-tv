@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { getClient } from '../clients.ts';
 import { sql, tx } from '../db.ts';
 import { HttpError, intParam, nowSec } from '../http.ts';
+import { loadSeasons } from '../seasons.ts';
 import { STB_UA } from '../stalker.ts';
 import { saveEpg, vodRow, waitForCategory, type VodKind } from '../sync.ts';
 
@@ -20,9 +21,7 @@ const NOW_JOIN = `LEFT JOIN epg e ON e.rowid = (SELECT rowid FROM epg WHERE port
   AND start <= :now AND stop > :now ORDER BY start DESC LIMIT 1)`;
 const VOD_COLS = 'id, category_id, name, o_name, year, rating, poster, duration, genres, extra';
 
-/** Seasons per series, cached 30 min. Bounded: oldest entry evicted past SEASONS_CACHE_MAX. */
-export const seasonsCache = new Map<string, { at: number; data: unknown }>();
-export const SEASONS_CACHE_MAX = 200;
+export { SEASONS_CACHE_MAX, seasonsCache } from '../seasons.ts';
 
 export async function libraryRoutes(app: FastifyInstance) {
   // ---------- Live TV ----------
@@ -151,51 +150,8 @@ export async function libraryRoutes(app: FastifyInstance) {
     return item;
   });
 
-  /** Seasons → episodes. Handles both "series" portals and "vod" items carrying an episode list. */
-  app.get('/api/p/:pid/:kind/items/:id/seasons', async (req) => {
-    const pid = pidOf(req);
-    const kind = kindOf(req);
-    const id = String((req.params as any).id);
-    const item = sql.get<{ cmd: string; extra: string | null }>('SELECT cmd, extra FROM vod_items WHERE portal_id = ? AND kind = ? AND id = ? LIMIT 1', [
-      pid,
-      kind,
-      id,
-    ]);
-    if (!item) throw new HttpError(404, 'Item not found');
-    const extra = JSON.parse(item.extra || '{}');
-    if (Array.isArray(extra.series) && extra.series.length) {
-      return [{ id: '1', name: 'Season 1', episodes: extra.series.map((n: number) => ({ num: n, name: `Episode ${n}`, cmd: item.cmd })) }];
-    }
-    if (kind === 'vod' && !extra.isSeries) return [];
-
-    const key = `${pid}|${kind}|${id}`;
-    const cached = seasonsCache.get(key);
-    if (cached && Date.now() - cached.at < 30 * 60_000) return cached.data;
-
-    const c = getClient(pid);
-    const seasons = await c.seriesSeasons(kind, id);
-    const out = [];
-    for (const s of seasons) {
-      let episodes: { num: number; name: string; cmd: string; id?: string }[] = Array.isArray(s.series)
-        ? s.series.map((n: unknown) => ({ num: Number(n), name: `Episode ${n}`, cmd: s.cmd }))
-        : [];
-      if (!episodes.length) {
-        const eps = await c.seasonEpisodes(kind, id, String(s.id)).catch(() => []);
-        // Episodes without a cmd (has_files portals) are played by id via their file list.
-        episodes = eps
-          .map((e: any, i: number) => {
-            const num = Number(e.series_number ?? e.episode ?? i + 1);
-            return { num, name: String(e.name ?? `Episode ${num}`), cmd: e.cmd ?? '', id: String(e.id ?? '') };
-          })
-          .sort((a: { num: number }, b: { num: number }) => a.num - b.num);
-      }
-      out.push({ id: String(s.id), name: String(s.name ?? `Season ${out.length + 1}`), episodes });
-    }
-    seasonsCache.delete(key);
-    if (seasonsCache.size >= SEASONS_CACHE_MAX) seasonsCache.delete(seasonsCache.keys().next().value!);
-    seasonsCache.set(key, { at: Date.now(), data: out });
-    return out;
-  });
+  /** Seasons → episodes (see seasons.ts). */
+  app.get('/api/p/:pid/:kind/items/:id/seasons', async (req) => loadSeasons(pidOf(req), kindOf(req), String((req.params as any).id)));
 
   // ---------- Search ----------
 
@@ -216,6 +172,8 @@ export async function libraryRoutes(app: FastifyInstance) {
   app.get('/api/img', async (req, reply) => {
     const u = String((req.query as any).u ?? '');
     if (!/^https?:\/\//i.test(u)) throw new HttpError(400, 'Invalid url');
+    // Not an open proxy: only hosts your portals use for logos and posters (no fetching LAN addresses).
+    if (!isImageOrigin(new URL(u).origin)) throw new HttpError(403, 'Not an image host used by your portals');
     const res = await fetch(u, { headers: { 'User-Agent': STB_UA }, signal: AbortSignal.timeout(15_000) }).catch(() => null);
     if (!res?.ok || !res.body) throw new HttpError(404, 'Image not available');
     const type = res.headers.get('content-type') ?? '';
@@ -223,6 +181,35 @@ export async function libraryRoutes(app: FastifyInstance) {
     reply.header('content-type', type).header('cache-control', 'public, max-age=86400');
     return reply.send(Readable.fromWeb(res.body as any));
   });
+}
+
+/** Origins that /api/img may fetch: the portals and the hosts of stored logos and posters (cached briefly). */
+export const imageOriginsCache = { ttlMs: 10 * 60_000, at: 0, set: new Set<string>() };
+const ORIGIN_OF = (col: string) => `CASE WHEN instr(substr(${col}, 9), '/') > 0 THEN substr(${col}, 1, instr(substr(${col}, 9), '/') + 7) ELSE ${col} END`;
+
+function loadImageOrigins() {
+  const set = new Set<string>();
+  const rows = sql.all<{ u: string }>(
+    `SELECT url AS u FROM portals UNION SELECT api_url FROM portals
+     UNION SELECT DISTINCT ${ORIGIN_OF('logo')} FROM channels WHERE logo LIKE 'http%'
+     UNION SELECT DISTINCT ${ORIGIN_OF('poster')} FROM vod_items WHERE poster LIKE 'http%'`,
+  );
+  for (const { u } of rows) {
+    try {
+      set.add(new URL(u).origin);
+    } catch {
+      /* null or not a URL */
+    }
+  }
+  Object.assign(imageOriginsCache, { at: Date.now(), set });
+}
+
+function isImageOrigin(origin: string): boolean {
+  const age = Date.now() - imageOriginsCache.at;
+  if (age > imageOriginsCache.ttlMs) loadImageOrigins();
+  // Not known: maybe a sync just added it (reload at most every 30 s).
+  else if (!imageOriginsCache.set.has(origin) && age > 30_000) loadImageOrigins();
+  return imageOriginsCache.set.has(origin);
 }
 
 /** Local matches plus the portal's own search (covers categories not synced yet). */
