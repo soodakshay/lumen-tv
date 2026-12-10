@@ -40,7 +40,7 @@ case "$SERVICE" in
         guest 'timeout 300 cloud-init status --wait && umask 077 && mkdir -p ~/lumen-tv/data' >&2
         rsync -rlt --delete --exclude=node_modules --exclude='coverage*' --exclude=dist \
           -e "ssh -i '$vm_dir/id_ed25519' -p 2223 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$vm_dir/known_hosts'" \
-          "$SOURCE_DIR/Dockerfile" "$SOURCE_DIR/.dockerignore" "$SOURCE_DIR/docker-compose.yml" \
+          "$SOURCE_DIR/Dockerfile" "$SOURCE_DIR/.dockerignore" "$SOURCE_DIR/docker-compose.yml" "$SOURCE_DIR/docker-entrypoint.sh" \
           "$SOURCE_DIR/package.json" "$SOURCE_DIR/package-lock.json" "$SOURCE_DIR/server" "$SOURCE_DIR/web" \
           ubuntu@127.0.0.1:lumen-tv/ >&2
         guest 'umask 077; cd ~/lumen-tv; test -f .env || cat > .env' < "$HOST_DIR/.env"

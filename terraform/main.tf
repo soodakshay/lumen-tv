@@ -13,7 +13,7 @@ locals {
   host_dir   = pathexpand("~/lumen-tv")
   source_dir = abspath("${path.module}/..")
   app_files = sort(concat(
-    ["Dockerfile", ".dockerignore", "docker-compose.yml", "package.json", "package-lock.json"],
+    ["Dockerfile", ".dockerignore", "docker-compose.yml", "docker-entrypoint.sh", "package.json", "package-lock.json"],
     [for f in fileset(local.source_dir, "server/**") : f if !can(regex("(^|/)(node_modules|coverage[^/]*|dist)/", f))],
     [for f in fileset(local.source_dir, "web/**") : f if !can(regex("(^|/)(node_modules|coverage[^/]*|dist)/", f))],
   ))
