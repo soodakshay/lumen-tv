@@ -1,7 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createRef, type RefObject } from 'react';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { VideoPlayer } from '../../src/components/VideoPlayer';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { playerTiming, VideoPlayer } from '../../src/components/VideoPlayer';
 import type { PlayResult } from '../../src/types';
 
 type Handler = (...args: any[]) => void;
@@ -133,6 +133,10 @@ describe('progressive files', () => {
     setMedia(video(), { duration: Infinity });
     fireEvent.timeUpdate(video());
     expect(onTime).toHaveBeenLastCalledWith(105, 0);
+    // A seek is reported when it starts (a reload while it loads continues from there, not from before it).
+    setMedia(video(), { currentTime: 90 });
+    fireEvent.seeking(video());
+    expect(onTime).toHaveBeenLastCalledWith(190, 0);
 
     fireEvent.ended(video());
     expect(onEnded).toHaveBeenCalledTimes(1);
@@ -201,6 +205,206 @@ describe('progressive files', () => {
   });
 });
 
+describe('a stream that stops loading', () => {
+  const stall = () => act(() => vi.advanceTimersByTimeAsync(playerTiming.stallMs));
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => vi.useRealTimers());
+
+  test('spinning that long before it started: an error with Try again', async () => {
+    const onRetry = vi.fn();
+    const onLost = vi.fn(() => true);
+    render(<VideoPlayer source={src({ type: 'file' })} onRetry={onRetry} onLost={onLost} />);
+    await waitFor(() => expect(play).toHaveBeenCalled());
+    await act(() => vi.advanceTimersByTimeAsync(playerTiming.stallMs - 1000));
+    expect(spinner()).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(screen.getByText('The stream is taking too long to start. The provider may be busy.')).toBeInTheDocument();
+    expect(spinner()).toBeNull();
+    expect(onLost).not.toHaveBeenCalled(); // it never played: nothing to carry on from
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  test('after it played: the caller reloads it (onLost); without one, or when it declines, the error shows', async () => {
+    const fetchMock = vi.fn(async () => new Response('{"ok":true}', { status: 200 })); // the session is still there
+    vi.stubGlobal('fetch', fetchMock);
+    let reload = true;
+    const onLost = vi.fn(() => reload);
+    const { rerender } = render(<VideoPlayer source={src({ type: 'file' })} onLost={onLost} />);
+    await waitFor(() => expect(play).toHaveBeenCalled());
+    fireEvent.playing(video());
+    fireEvent.waiting(video());
+    await stall();
+    await waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith('/api/streams/s');
+    expect(document.querySelector('.video-error')).toBeNull();
+    expect(spinner()).toBeNull();
+
+    // A media error after playing goes the same way.
+    fireEvent.waiting(video());
+    reload = false;
+    setMedia(video(), { error: { code: 2 } });
+    fireEvent.error(video());
+    await waitFor(() => expect(onLost).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('Network error while loading the stream')).toBeInTheDocument();
+    setMedia(video(), { error: null });
+
+    rerender(<VideoPlayer source={src({ type: 'file', url: '/b.mp4' })} />);
+    await waitFor(() => expect(video().getAttribute('src')).toBe('/b.mp4'));
+    fireEvent.playing(video());
+    fireEvent.waiting(video());
+    await stall();
+    expect(await screen.findByText('The stream stopped loading.')).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
+  test('paused is not stuck: pausing, or data arriving while paused, clears the spinner', async () => {
+    const onLost = vi.fn(() => true);
+    render(<VideoPlayer source={src({ type: 'file' })} onLost={onLost} />);
+    await waitFor(() => expect(play).toHaveBeenCalled());
+    fireEvent.playing(video());
+    fireEvent.waiting(video());
+    fireEvent.pause(video());
+    expect(spinner()).toBeNull();
+    fireEvent.waiting(video()); // e.g. a seek while paused
+    setMedia(video(), { paused: false });
+    fireEvent.canPlay(video()); // playing: 'playing' follows, the spinner stays until then
+    expect(spinner()).toBeInTheDocument();
+    setMedia(video(), { paused: true });
+    fireEvent.canPlay(video());
+    expect(spinner()).toBeNull();
+    await stall();
+    expect(onLost).not.toHaveBeenCalled();
+    expect(document.querySelector('.video-error')).toBeNull();
+    delete (video() as any).paused;
+  });
+});
+
+describe('its stream session gone (server restarted) or replaced (a stream started elsewhere)', () => {
+  const REPLACED = 'Another stream started on this portal (the provider allows one at a time).';
+  let answer: () => Promise<Response>;
+  const fetchMock = vi.fn((_url: string) => answer());
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fetchMock.mockClear();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const status = (n: number) => () => Promise.resolve(new Response('{}', { status: n }));
+  async function playing(over: Partial<PlayResult> = {}, onLost = vi.fn(() => true), onRetry = vi.fn()) {
+    const r = render(<VideoPlayer source={src({ type: 'file', ...over })} onLost={onLost} onRetry={onRetry} />);
+    await waitFor(() => expect(play).toHaveBeenCalled());
+    fireEvent.playing(video());
+    return { ...r, onLost, onRetry };
+  }
+
+  test('waiting after it played: the server is asked after checkMs; gone → reloaded from here at once', async () => {
+    answer = status(410);
+    const { onLost } = await playing();
+    fireEvent.waiting(video());
+    await act(() => vi.advanceTimersByTimeAsync(playerTiming.checkMs - 100));
+    expect(fetchMock).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(fetchMock).toHaveBeenCalledWith('/api/streams/s');
+    await waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledTimes(1); // the answer is used as it is
+    expect(spinner()).toBeNull();
+    expect(document.querySelector('.video-error')).toBeNull();
+  });
+
+  test('replaced: it says so and does not take the stream back; Try again does, on purpose', async () => {
+    answer = status(409);
+    const { onLost, onRetry } = await playing();
+    fireEvent.waiting(video());
+    await act(() => vi.advanceTimersByTimeAsync(playerTiming.checkMs));
+    expect(await screen.findByText(REPLACED)).toBeInTheDocument();
+    expect(onLost).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  test('a media error once replaced (Safari reports the 409s that way): the message, not a reload', async () => {
+    answer = status(409);
+    const { onLost } = await playing();
+    setMedia(video(), { error: { code: 2 } });
+    fireEvent.error(video());
+    expect(await screen.findByText(REPLACED)).toBeInTheDocument();
+    expect(onLost).not.toHaveBeenCalled();
+    setMedia(video(), { error: null });
+  });
+
+  test('still there, or no answer: it keeps waiting until the limit, then reloads', async () => {
+    answer = status(200);
+    const { onLost } = await playing();
+    fireEvent.waiting(video());
+    await act(() => vi.advanceTimersByTimeAsync(playerTiming.checkMs + 100));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(spinner()).toBeInTheDocument();
+    answer = () => Promise.reject(new TypeError('Failed to fetch'));
+    fireEvent.waiting(video()); // waiting again: asked again
+    await act(() => vi.advanceTimersByTimeAsync(playerTiming.checkMs + 100));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onLost).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(playerTiming.stallMs));
+    await waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+  });
+
+  test('a download (no session) and waiting before it played: nothing to ask', async () => {
+    const { onLost } = await playing({ sessionId: '' });
+    fireEvent.waiting(video());
+    await act(() => vi.advanceTimersByTimeAsync(playerTiming.stallMs));
+    await waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+    expect(fetchMock).not.toHaveBeenCalled();
+    cleanup();
+    render(<VideoPlayer source={src({ type: 'file' })} />);
+    fireEvent.waiting(video());
+    await act(() => vi.advanceTimersByTimeAsync(playerTiming.checkMs));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('an answer arriving after the player moved on is ignored', async () => {
+    let resolve!: (r: Response) => void;
+    answer = () => new Promise((r) => (resolve = r));
+    const first = await playing();
+    fireEvent.waiting(video());
+    await act(() => vi.advanceTimersByTimeAsync(playerTiming.checkMs));
+    first.unmount();
+    resolve(new Response('{}', { status: 410 }));
+    const second = await playing();
+    setMedia(video(), { error: { code: 2 } }); // a reload decision waiting for its answer
+    fireEvent.error(video());
+    second.unmount();
+    resolve(new Response('{}', { status: 410 }));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(first.onLost).not.toHaveBeenCalled();
+    expect(second.onLost).not.toHaveBeenCalled();
+  });
+
+  test('hls.js: a 410 or 409 for a segment or playlist decides at once (no retries)', async () => {
+    const onLost = vi.fn(() => true);
+    render(<VideoPlayer source={src()} onLost={onLost} />);
+    await waitFor(() => expect(libs.state.hlsInstances).toHaveLength(1));
+    const hls = libs.state.hlsInstances[0];
+    hls.handlers.hlsError('hlsError', { fatal: false, type: 'networkError', details: 'manifestLoadError', response: { code: 409 } });
+    expect(await screen.findByText(REPLACED)).toBeInTheDocument(); // before it played
+    cleanup();
+    render(<VideoPlayer source={src()} onLost={onLost} />);
+    await waitFor(() => expect(libs.state.hlsInstances).toHaveLength(2));
+    libs.state.hlsInstances[1].handlers.hlsError('hlsError', { fatal: false, type: 'networkError', details: 'manifestLoadError', response: { code: 410 } });
+    expect(await screen.findByText('The stream stopped loading.')).toBeInTheDocument();
+    cleanup();
+    render(<VideoPlayer source={src()} onLost={onLost} />);
+    await waitFor(() => expect(libs.state.hlsInstances).toHaveLength(3));
+    fireEvent.playing(video());
+    libs.state.hlsInstances[2].handlers.hlsError('hlsError', { fatal: false, type: 'networkError', details: 'fragLoadError', response: { code: 410 } });
+    await waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('HLS', () => {
   test('Safari plays HLS natively', async () => {
     canPlayType.mockReturnValueOnce('maybe');
@@ -225,6 +429,21 @@ describe('HLS', () => {
     expect(video().currentTime).toBe(0);
     unmount();
     expect(hls.destroy).toHaveBeenCalled();
+  });
+
+  test('browsers with their own HLS other than Apple\'s (Chrome) use hls.js; without MSE, their own after all', async () => {
+    const vendor = vi.spyOn(navigator, 'vendor', 'get').mockReturnValue('Google Inc.');
+    canPlayType.mockReturnValue('maybe');
+    const { unmount } = render(<VideoPlayer source={src()} />);
+    await waitFor(() => expect(libs.state.hlsInstances).toHaveLength(1));
+    expect(video().getAttribute('src')).toBeNull();
+    unmount();
+    libs.state.hlsSupported = false;
+    render(<VideoPlayer source={src()} />);
+    await waitFor(() => expect(video().getAttribute('src')).toBe('/stream/1.m3u8'));
+    expect(libs.state.hlsInstances).toHaveLength(1);
+    canPlayType.mockImplementation(() => '');
+    vendor.mockRestore();
   });
 
   test('live streams keep a shorter back buffer and start at the live edge', async () => {

@@ -6,7 +6,7 @@ import { offline } from '../offline';
 import { usePortal } from '../state';
 import type { PlayRequest, PlayResult } from '../types';
 import { CastButtons } from './CastButtons';
-import { IconBack, IconClose, IconExpand, IconShrink, IconSpeech } from './Icons';
+import { IconBack, IconClose, IconExpand, IconShrink, IconSpeech, IconStartOver } from './Icons';
 import { useTracks } from '../tracks';
 import { VideoPlayer } from './VideoPlayer';
 
@@ -58,6 +58,8 @@ function loadIntro(key: string | null): Intro | null {
   return key ? parseJson<Intro | null>(localStorage.getItem(key), null) : null;
 }
 const IDLE_MS = 3000;
+/** A stream that breaks off while playing restarts by itself at most once in this time. */
+const LOST_RETRY_MS = 60_000;
 
 const Ctx = createContext<{
   open: (o: OpenPlayer) => void;
@@ -135,12 +137,35 @@ function PlayerOverlay({ opts, onClose }: { opts: OpenPlayer; onClose: () => voi
     }
   };
 
+  /** Asks the portal again, from `resumeAt` (seconds) for movies and episodes. */
+  const [resumeAt, setResumeAt] = useState<number | null>(null);
+  const restartHere = useCallback(() => {
+    setSource(null);
+    setResumeAt(Math.floor(pos.current.position));
+  }, []);
+
+  // Start over (movies and episodes). A stream converted from a later point (resume, CC turned on) can't seek
+  // before it, so that one is asked for again from 0; anything else just seeks.
+  const startOver = () => {
+    setUpNext('hidden');
+    setCountdown(null);
+    if (source!.offset > 0) {
+      setSource(null);
+      setResumeAt(0);
+    } else {
+      videoRef.current!.currentTime = 0;
+      videoRef.current!.play().catch(() => {});
+    }
+  };
+
   // Live captions (CC): transcribed on the server, for movies and episodes (not live TV, not offline copies).
+  // The server reads the same stream as the player (its own proxy and segment cache), never a second one.
   const captionsAvailable = useCaptionsAvailable();
   const [captionsOn, setCaptionsOn] = useState(() => localStorage.getItem(CAPTIONS_KEY) === '1');
-  const captionSource = opts.file ? { downloadId: opts.file.downloadId } : source?.sessionId ? { sessionId: source.sessionId } : null;
+  const captionSource = opts.file ? { downloadId: opts.file.downloadId } : source ? { sessionId: source.sessionId } : null;
   const canCaption = captionsAvailable && opts.req.kind !== 'live';
-  const captions = useLiveCaptions(captionsOn && canCaption && Boolean(source), captionSource, videoRef);
+  // Session gone (server restarted): the stream is asked for again, from here.
+  const captions = useLiveCaptions(captionsOn && canCaption && Boolean(source), captionSource, videoRef, source?.seek, () => onLost());
   const toggleCaptions = () => {
     localStorage.setItem(CAPTIONS_KEY, captionsOn ? '0' : '1');
     setCaptionsOn(!captionsOn);
@@ -148,11 +173,14 @@ function PlayerOverlay({ opts, onClose }: { opts: OpenPlayer; onClose: () => voi
 
   // Audio & subtitles. Choosing another audio track of a server-converted stream restarts it there.
   const status = useQuery({ queryKey: ['status'], queryFn: () => api<{ settings: { audioLanguage?: string } }>('/api/status') });
-  const [audioChoice, setAudioChoice] = useState<{ index: number; at: number } | null>(null);
-  const onServerAudio = useCallback((index: number) => {
-    setSource(null);
-    setAudioChoice({ index, at: Math.floor(pos.current.position) });
-  }, []);
+  const [audioChoice, setAudioChoice] = useState<number | null>(null);
+  const onServerAudio = useCallback(
+    (index: number) => {
+      restartHere();
+      setAudioChoice(index);
+    },
+    [restartHere],
+  );
   const tracks = useTracks(videoRef, source, status.data?.settings.audioLanguage ?? '', onServerAudio);
   const [tracksOpen, setTracksOpen] = useState(false);
   const hasTracks = tracks.audio.length > 1 || tracks.subtitles.length > 0;
@@ -189,21 +217,36 @@ function PlayerOverlay({ opts, onClose }: { opts: OpenPlayer; onClose: () => voi
       .catch(() => {});
   }, [opts, pid, qc]);
 
+  /** Try again (asks the portal for a fresh link), continuing from where the video was. */
   const retry = () => {
     setSource(null);
     setError(null);
+    if (pos.current.position > 0) setResumeAt(Math.floor(pos.current.position));
     setAttempt((a) => a + 1);
+  };
+  // The stream broke off while playing (provider connection lost, server restarted): carry on from the same
+  // point without asking, unless that already happened in the last minute.
+  const lostAt = useRef(0);
+  const onLost = () => {
+    if (Date.now() - lostAt.current < LOST_RETRY_MS) return false;
+    lostAt.current = Date.now();
+    retry();
+    return true;
   };
 
   useEffect(() => {
     let cancelled = false;
     let blob: string | null = null;
-    const start = 'start' in opts.req ? Number(opts.req.start) || 0 : 0;
+    const start = resumeAt ?? ('start' in opts.req ? Number(opts.req.start) || 0 : 0);
     const request = opts.file
       ? fileSource(opts.file, start)
       : api<PlayResult>(`/api/p/${pid}/play`, {
           method: 'POST',
-          json: audioChoice ? { ...opts.req, audio: audioChoice.index, ...(opts.req.kind === 'live' ? {} : { start: audioChoice.at }) } : opts.req,
+          json: {
+            ...opts.req,
+            ...(audioChoice != null && { audio: audioChoice }),
+            ...(resumeAt != null && opts.req.kind !== 'live' && { start: resumeAt }),
+          },
         });
     request
       .then((r) => {
@@ -218,7 +261,7 @@ function PlayerOverlay({ opts, onClose }: { opts: OpenPlayer; onClose: () => voi
       cancelled = true;
       if (blob) URL.revokeObjectURL(blob);
     };
-  }, [opts, pid, save, attempt, audioChoice]);
+  }, [opts, pid, save, attempt, audioChoice, resumeAt]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -257,6 +300,11 @@ function PlayerOverlay({ opts, onClose }: { opts: OpenPlayer; onClose: () => voi
           {opts.subtitle && <div className="player-subtitle">{opts.subtitle}</div>}
         </div>
         <div className="player-actions">
+          {source && opts.req.kind !== 'live' && (
+            <button className="icon-btn" onClick={startOver} aria-label="Play from the beginning" title="Play from the beginning">
+              <IconStartOver />
+            </button>
+          )}
           {canCaption && (
             <button
               className={`icon-btn player-cc${captionsOn ? ' on' : ''}`}
@@ -292,7 +340,7 @@ function PlayerOverlay({ opts, onClose }: { opts: OpenPlayer; onClose: () => voi
         </div>
       </header>
       <div className="player-stage">
-        <VideoPlayer videoRef={videoRef} source={source} live={opts.req.kind === 'live'} onTime={onTime} onEnded={onEnded} onRetry={retry}>
+        <VideoPlayer videoRef={videoRef} source={source} live={opts.req.kind === 'live'} onTime={onTime} onEnded={onEnded} onRetry={retry} onLost={onLost}>
           {captionsOn && canCaption && (captions.text || captions.status) && (
             <div className="live-captions" aria-live="off">
               {captions.text ? <span>{captions.text}</span> : <span className="live-captions-status">{captions.status}</span>}

@@ -37,7 +37,8 @@ if (out.endsWith('.ts') && args.includes('mpegts')) {
   if (rec === 'hang') setInterval(() => {}, 1000);
   else setTimeout(() => process.stdout.write('progress=end\n', () => process.exit(0)), 30);
 } else
-// Captions (output pipe:1, s16le): writes FAKE_FFMPEG_PCM_SECONDS (default 25) of 16 kHz mono silence, then exits.
+// Captions (output pipe:1, s16le): writes FAKE_FFMPEG_PCM_SECONDS (default 25) of 16 kHz mono sound (a square wave;
+// FAKE_FFMPEG_PCM=silence: digital silence; =bit: sound for 1 s, quiet for 2 s, then sound), then exits.
 // mode fail → error + exit 1; slow → writes the first second, then waits to be killed.
 if (out === 'pipe:1' && args.includes('s16le')) {
   if (mode === 'fail') {
@@ -46,6 +47,17 @@ if (out === 'pipe:1' && args.includes('s16le')) {
   }
   if (mode === 'silent-fail') process.exit(1);
   const total = Math.round(Number(process.env.FAKE_FFMPEG_PCM_SECONDS ?? 25) * 16000 * 2);
+  const kind = process.env.FAKE_FFMPEG_PCM;
+  /** n bytes starting `at` bytes into the output. */
+  const pcm = (n, at) => {
+    const b = Buffer.alloc(n);
+    for (let i = 0; i + 1 < n; i += 2) {
+      const sample = (at + i) / 2;
+      const quiet = kind === 'silence' || (kind === 'bit' && sample >= 16000 && sample < 48000);
+      if (!quiet) b.writeInt16LE(sample % 40 < 20 ? 3000 : -3000, i);
+    }
+    return b;
+  };
   if (mode === 'slow') {
     process.stdout.write(Buffer.alloc(32000));
     setInterval(() => {}, 1000);
@@ -55,7 +67,7 @@ if (out === 'pipe:1' && args.includes('s16le')) {
       while (left > 0) {
         const n = Math.min(left, 64000);
         left -= n;
-        if (!process.stdout.write(Buffer.alloc(n))) return process.stdout.once('drain', pump);
+        if (!process.stdout.write(pcm(n, total - left - n))) return process.stdout.once('drain', pump);
       }
       process.stdout.end(() => process.exit(0));
     };

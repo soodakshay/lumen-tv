@@ -26,9 +26,11 @@ export async function fetchFollow(
   url: string,
   init: { headers: Record<string, string>; signal?: AbortSignal },
   maxHops = 5,
+  /** Makes each hop's request (without following redirects); callers can add retries per hop. */
+  fetchOne: (url: string) => Promise<Response> = (u) => fetch(u, { ...init, redirect: 'manual' }),
 ): Promise<{ res: Response; url: string }> {
   for (let hop = 0; ; hop++) {
-    const res = await fetch(url, { ...init, redirect: 'manual' });
+    const res = await fetchOne(url);
     const loc = res.headers.get('location');
     if (res.status < 300 || res.status >= 400 || !loc || hop >= maxHops) return { res, url };
     await res.body?.cancel();

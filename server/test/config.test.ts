@@ -31,7 +31,7 @@ test('defaults when no env vars are set', async () => {
     ffmpegPath: 'ffmpeg',
     whisperPath: 'whisper-cli',
     whisperModel: '/opt/whisper/ggml-base.en.bin',
-    whisperThreads: os.availableParallelism(),
+    whisperThreads: Math.max(1, os.availableParallelism() - 1),
     downloadMinFreeGb: 5,
   });
 });
@@ -80,6 +80,6 @@ test('config is a mutable object', async () => {
 test('an invalid whisper thread count means all CPUs', async () => {
   for (const v of ['abc', '0']) {
     process.env.WHISPER_THREADS = v;
-    expect((await loadConfig()).whisperThreads).toBe(os.availableParallelism());
+    expect((await loadConfig()).whisperThreads).toBe(Math.max(1, os.availableParallelism() - 1));
   }
 });

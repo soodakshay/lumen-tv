@@ -95,7 +95,7 @@ Your portals, favorites and history are kept in `./data`.
 | `DOWNLOAD_MIN_FREE_GB` | `5` | Space downloads always leave free on the data disk. New downloads are refused, and running ones stopped, rather than go below it. |
 | `WHISPER_PATH` | `whisper-cli` | whisper.cpp command used for live captions (built into the Docker image). |
 | `WHISPER_MODEL` | `/opt/whisper/ggml-base.en.bin` | Speech model for live captions. CC is hidden when this file is missing. |
-| `WHISPER_THREADS` | all CPUs | CPU threads whisper uses. |
+| `WHISPER_THREADS` | all CPUs but one | CPU threads whisper uses (one is left for streaming). |
 
 With Docker Compose, put `APP_PASSWORD` and `TZ` in `.env`. Never commit `.env` or `data/`: they hold your password and your portal's MAC and serial.
 

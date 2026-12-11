@@ -30,7 +30,8 @@ HTML reports are written to `server/coverage/` and `web/coverage/`. Both are git
   - `perPage`, `channels`, `movies`, `seasons`, `profile`, …
 
   `portal.calls` records `type.action` for assertions.
-- `server/test/fixtures/fake-ffmpeg.mjs`: a stand-in for ffmpeg. Select its behaviour with `FAKE_FFMPEG=ok|fail|silent-fail|slow|empty|crash|no-version`, and dump its argv with `FAKE_FFMPEG_ARGS=<file>`. When the output ends in `.mp4` (downloads), `ok` prints a Duration line and `-progress` output in timed chunks, writes the file and exits; `FAKE_FFMPEG_NODURATION=1` drops the Duration line. The real ffmpeg path is verified separately in Docker (see below).
+- `server/test/fixtures/fake-ffmpeg.mjs`: a stand-in for ffmpeg. Select its behaviour with `FAKE_FFMPEG=ok|fail|silent-fail|slow|empty|crash|no-version`, and dump its argv with `FAKE_FFMPEG_ARGS=<file>`. When the output ends in `.mp4` (downloads), `ok` prints a Duration line and `-progress` output in timed chunks, writes the file and exits; `FAKE_FFMPEG_NODURATION=1` drops the Duration line. For live captions (output `pipe:1` with `s16le`) it writes `FAKE_FFMPEG_PCM_SECONDS` (default 25) of 16 kHz PCM: a square wave, or with `FAKE_FFMPEG_PCM=silence` silence, or with `=bit` 1 s of sound, 2 s of quiet, then sound. The real ffmpeg path is verified separately in Docker (see below).
+- `server/test/helpers/ts.ts` builds MPEG-TS for tests: `segment(items)` (PAT, PMT, one small PES per video/audio frame, PCRs), `pesTimes`/`pcrs` to read them back, and `laggingStream()`, a stream packaged like the real provider whose video DTS lag (audio segments after its picture), used by `tsfix.test.ts` and the proxy tests.
 - Route tests use `buildApp({ logger: false })` and `app.inject()`. No ports are opened.
 - Test hooks exported by the source:
   - `cleanupTick(now)`, `resetFfmpegCheck()` and `streamTiming` in `stream.ts`

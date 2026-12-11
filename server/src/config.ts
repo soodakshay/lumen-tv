@@ -15,7 +15,7 @@ export const config = {
   /** whisper.cpp for live captions (installed in the Docker image). */
   whisperPath: process.env.WHISPER_PATH ?? 'whisper-cli',
   whisperModel: process.env.WHISPER_MODEL ?? '/opt/whisper/ggml-base.en.bin',
-  /** CPU threads whisper may use (default: all). */
-  whisperThreads: Number(process.env.WHISPER_THREADS) >= 1 ? Math.floor(Number(process.env.WHISPER_THREADS)) : os.availableParallelism(),
+  /** CPU threads whisper may use (default: all but one, so streaming keeps a core). */
+  whisperThreads: Number(process.env.WHISPER_THREADS) >= 1 ? Math.floor(Number(process.env.WHISPER_THREADS)) : Math.max(1, os.availableParallelism() - 1),
   downloadMinFreeGb: Number(process.env.DOWNLOAD_MIN_FREE_GB) >= 0 ? Number(process.env.DOWNLOAD_MIN_FREE_GB) : 5,
 };

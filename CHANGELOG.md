@@ -2,6 +2,27 @@
 
 All notable changes to Lumen TV. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- **Play from the beginning** button in the player for movies and episodes (episodes used to always resume). A stream converted on the server from a later point is requested again from the start.
+
+### Fixed
+
+- **Episodes froze, started 2 minutes in, or stalled after seeking or resuming** (downloads of the same episodes played fine). Some providers package episodes with the picture's decode times running about 2 minutes behind its display times, so each part of the stream carried the sound of two minutes earlier and the first parts had none. Players only fetch the parts around the playing position, so they lacked the sound they needed. The server now repairs such parts as it passes them on: each gets its own sound (taken from the later parts where the provider put it) and corrected decode times. Display times aren't changed, so picture and sound stay in sync. Downloads weren't affected: ffmpeg reads the whole episode and writes each track's timing separately. Live captions read the same repaired parts, so they now also work from the start of such episodes (they stopped with "Error opening output files").
+- **Movies and episodes stuttered with live captions on.** Captions opened a second stream from the provider, and providers that allow one stream per box throttled or interrupted the player's. Captions now read the player's own stream through the server: each part of a movie or episode is fetched from the provider once and shared by the player and captions. Turning CC on doesn't restart the video, and seeking works as without captions.
+- **Episodes kept loading or failed to start.** Some providers leave about one connection in ten unanswered, and one such request could stall or fail playback. The server now starts another try when the provider doesn't answer within 2 s (up to 3, first answer wins), retries from the redirect that failed instead of the single-use play link, and follows a play link only once. Each part of a movie or episode is fetched from the provider once per session (Safari asks for parts in pieces). Server-converted streams reconnect after network errors and give up on a connection that doesn't answer within 15 s.
+- **A stream that breaks off during playback** (e.g. the server restarted) continues from the same point by itself (also right after a seek: from where you seeked, not from before it), within a few seconds: a player that waits for data asks the server whether its stream still exists instead of waiting 25 s. A spinner that lasts 25 s gives up instead of turning forever. **Try again** now continues from where the video was instead of the start.
+- **Two devices could take the stream from each other.** Most providers allow one stream at a time, so starting one ends the other device's; that device then asked for the stream again (and so on). It now says "Another stream started on this portal" instead; **Try again** takes the stream back on purpose. Live captions follow the same rule.
+- **Live captions drifted ahead of the video** (showing lines from later in the show, further with time). Gaps in the audio, common in provider streams, were skipped instead of counted. They are now filled with silence, so captions stay in line with the picture.
+- **Live captions came up to 10 s early** after resuming or seeking into the middle of a line, and when a line crossed the 10 s point where audio was cut for transcription. Audio is now cut at quiet moments, and the end of a line before a pause is transcribed on its own.
+- **Live captions came 10 s late** when they started (turned on, seek or resume) just after the start of one of a stream's 10-second parts. ffmpeg landed in the part before and took the gap for a jump in the stream's timestamps. Captions now follow the timestamps as players do.
+- **Live captions after seeking:** the line from before the seek disappears as soon as the seek starts (it stayed while the new part loaded, and indefinitely when paused). Captions already made are kept, so seeking back into a part already captioned shows them at once instead of starting over.
+- **Chrome stopped with "Couldn't load this stream"** at gaps in a stream's audio. Chrome now plays HLS through hls.js instead of its own HLS support; Safari and iPhone keep their native player.
+- whisper (live captions) now leaves one CPU core free for streaming by default (`WHISPER_THREADS`).
+- Server-converted movies no longer use ffmpeg's `-reconnect_streamed`, which could fetch a file without a Content-Length again and again.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

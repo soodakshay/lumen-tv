@@ -136,3 +136,8 @@ export const IconSpeech = (p: P) => (
     <path d="M7 10h4M13 10h4M7 13h7" />
   </svg>
 );
+export const IconStartOver = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M6 5v14M19 5l-9 7 9 7z" />
+  </svg>
+);
