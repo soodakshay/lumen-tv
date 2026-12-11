@@ -19,7 +19,7 @@ Updating: `git pull && docker compose up -d --build`. The schema is created with
 
 ## NUC VirtualBox VM (Terraform)
 
-The NUC runs Lumen TV in a separate Ubuntu VM with 4 vCPUs (live captions need them), 1 GB RAM, 1 GB swap, and a dynamically allocated 100 GB disk. The NUC forwards SSH on `127.0.0.1:2223` and HTTP on `127.0.0.1:8787`. Tailscale Serve provides HTTPS within the tailnet. The VM starts at host boot via the VirtualBox owner's crontab.
+The NUC runs Lumen TV in a separate Ubuntu VM with 4 vCPUs (live captions need them), 1 GB RAM, 1 GB swap, and a dynamically allocated 100 GB disk. The NUC forwards SSH on `127.0.0.1:2223` and HTTP on `127.0.0.1:8787`. Tailscale Serve provides HTTPS within the tailnet. The VM starts at host boot via an `@reboot` entry in the VirtualBox owner's crontab. Cron can run before the `vboxdrv` kernel module has loaded, so the entry retries every 10 s for up to 10 minutes until the VM is running (log: `~/lumen-tv/vm/autostart.log`). Inside the guest, Docker (`restart: unless-stopped`) and Tailscale start on boot, and Serve keeps its config, so the HTTPS URL comes back without help.
 
 Sync the project source and `terraform/` to `~/lumen-tv` on the NUC with rsync or Git. Exclude `.env`, `data/`, `vm/`, `.terraform/`, `*.tfstate*`, and any saved plans from source syncs. Run these commands **on the NUC as the user who owns the VirtualBox VM** (no `sudo` for Terraform):
 

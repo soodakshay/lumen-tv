@@ -4,8 +4,11 @@ umask 077
 
 mode=$1
 vm_dir="$HOST_DIR/vm"
-entry="@reboot /usr/bin/VBoxManage startvm $VM_UUID --type headless >> \$HOME/lumen-tv/vm/autostart.log 2>&1"
+# At boot, cron can run before the vboxdrv kernel module is loaded, so retry
+# the start every 10 s for up to 10 minutes until the VM is running.
+entry="@reboot for i in \$(seq 60); do /usr/bin/VBoxManage showvminfo $VM_UUID --machinereadable | grep -qx VMState=.running. && break; /usr/bin/VBoxManage startvm $VM_UUID --type headless && break; sleep 10; done >> \$HOME/lumen-tv/vm/autostart.log 2>&1"
 legacy='@reboot /usr/bin/VBoxManage startvm lumen-tv --type headless >> $HOME/lumen-tv/vm/autostart.log 2>&1'
+legacy_uuid="@reboot /usr/bin/VBoxManage startvm $VM_UUID --type headless >> \$HOME/lumen-tv/vm/autostart.log 2>&1"
 ssh_options=(-i "$vm_dir/id_ed25519" -p 2223 -o BatchMode=yes -o ConnectTimeout=5
   -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$vm_dir/known_hosts")
 guest() { ssh "${ssh_options[@]}" ubuntu@127.0.0.1 "$@"; }
@@ -14,7 +17,7 @@ case "$SERVICE" in
   boot)
     cron=$(crontab -l 2>/dev/null || true)
     if [[ "$mode" != read ]]; then
-      remaining=$(printf '%s\n' "$cron" | grep -Fxv -e "$entry" -e "$legacy" || true)
+      remaining=$(printf '%s\n' "$cron" | grep -Fxv -e "$entry" -e "$legacy" -e "$legacy_uuid" || true)
       {
         if [[ -n "$remaining" ]]; then printf '%s\n' "$remaining"; fi
         if [[ "$mode" == reconcile ]]; then printf '%s\n' "$entry"; fi
@@ -44,7 +47,7 @@ case "$SERVICE" in
           "$SOURCE_DIR/package.json" "$SOURCE_DIR/package-lock.json" "$SOURCE_DIR/server" "$SOURCE_DIR/web" \
           ubuntu@127.0.0.1:lumen-tv/ >&2
         guest 'umask 077; cd ~/lumen-tv; test -f .env || cat > .env' < "$HOST_DIR/.env"
-        guest "cd ~/lumen-tv && sudo -n docker compose up -d --build && curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:8787/api/auth && printf '%s\\n' '$APP_REVISION' > .deployed-revision" >&2
+        guest "cd ~/lumen-tv && sudo -n docker compose up -d --build && curl -fsS --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8787/api/auth && printf '%s\\n' '$APP_REVISION' > .deployed-revision" >&2
         ;;
       remove)
         guest 'cd ~/lumen-tv && sudo -n docker compose down' >&2
