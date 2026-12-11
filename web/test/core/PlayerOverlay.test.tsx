@@ -227,6 +227,33 @@ test('"Try again" after a playback error asks the portal for a fresh link', asyn
   delete (video() as any).error;
 });
 
+test('a stream that breaks off while playing continues from the same point by itself; twice in a minute → Try again, from there', async () => {
+  const movie: OpenPlayer = { title: 'Film', req: { kind: 'vod', id: 'm1', start: 100 } };
+  let p = 0;
+  const { calls } = await setup([movie], { 'POST /api/p/1/play': () => ({ ...play, sessionId: `s${++p}`, url: `/f${p}.mp4` }) });
+  const plays = () => calls.filter((c) => c.method === 'POST' && c.path === '/api/p/1/play').map((c) => (c.body as { start?: number }).start);
+  const lose = () => {
+    Object.defineProperty(video(), 'error', { configurable: true, value: { code: 2 } });
+    fireEvent.error(video());
+    delete (video() as any).error;
+  };
+  await userEvent.click(screen.getByText('open 0'));
+  await waitFor(() => expect(video().getAttribute('src')).toBe('/f1.mp4'));
+  fireEvent.playing(video());
+  timeUpdate(300.6);
+  lose(); // e.g. the server restarted: no error, the stream is asked for again from 300
+  await waitFor(() => expect(plays()).toEqual([100, 300]));
+  await waitFor(() => expect(video().getAttribute('src')).toBe('/f2.mp4'));
+  expect(document.querySelector('.video-error')).toBeNull();
+  fireEvent.playing(video());
+  timeUpdate(310);
+  lose(); // again within a minute: shown, with Try again (from 310)
+  expect(await screen.findByText('Network error while loading the stream')).toBeInTheDocument();
+  expect(plays()).toHaveLength(2);
+  await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await waitFor(() => expect(plays()).toEqual([100, 300, 310]));
+});
+
 test('downloads play from their file; a device file opened after closing is released', async () => {
   let resolveUrl!: (u: string) => void;
   const url = vi.spyOn(offline, 'url').mockImplementation(() => new Promise((r) => (resolveUrl = r)));
@@ -373,29 +400,66 @@ describe('Skip intro', () => {
 describe('live captions (CC)', () => {
   afterEach(() => localStorage.clear());
 
-  test('the CC button turns captions on (remembered) for a stream; captions show over the video', async () => {
+  test('the CC button turns captions on (remembered) for the stream playing, from where it is: no restart; captions show over the video', async () => {
     let n = 0;
     const { calls } = await setup([{ title: 'Film', req: { kind: 'vod', id: 'm1' } }], {
       'GET /api/captions': { available: true },
       'POST /api/captions': () => ({ id: `j${++n}` }),
-      'GET /api/captions/j1': { status: 'running', error: null, from: 0, at: 30, cues: [{ start: 0, end: 30, text: 'Hello Tulsa' }] },
+      'GET /api/captions/j1': { status: 'running', error: null, from: 42, at: 72, cues: [{ start: 42, end: 72, text: 'Hello Tulsa' }] },
       'DELETE /api/captions/j1': { ok: true },
     });
+    const captionStarts = () => calls.filter((c) => c.method === 'POST' && c.path === '/api/captions').map((c) => c.body);
     fireEvent.click(screen.getByText('open 0'));
     const cc = await screen.findByRole('button', { name: 'Turn live captions on' });
     await waitFor(() => expect(video().getAttribute('src')).toBe('/f.mp4'));
+    Object.defineProperty(video(), 'readyState', { configurable: true, value: 4 }); // playing
+    timeUpdate(42.5);
     fireEvent.click(cc);
     expect(localStorage.getItem('lumen.captions')).toBe('1');
     expect(screen.getByRole('button', { name: 'Turn live captions off' })).toHaveAttribute('aria-pressed', 'true');
-    await waitFor(() => expect(calls.find((c) => c.method === 'POST' && c.path === '/api/captions')!.body).toEqual({ sessionId: 's1', from: 0 }));
+    await waitFor(() => expect(captionStarts()).toEqual([{ sessionId: 's1', from: 42.5 }]));
     expect(await screen.findByText('Captions starting…')).toBeInTheDocument();
     await waitFor(() => expect(calls.some((c) => c.path === '/api/captions/j1' && c.method === 'GET')).toBe(true), { timeout: 4000 });
-    timeUpdate(5);
+    timeUpdate(45);
     expect(await screen.findByText('Hello Tulsa')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Turn live captions off' }));
     expect(localStorage.getItem('lumen.captions')).toBe('0');
     expect(screen.queryByText('Hello Tulsa')).toBeNull();
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE')).toBe(true));
+    // The stream itself was never asked for again.
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/p/1/play')).toHaveLength(1);
+    delete (video() as any).readyState;
+  });
+
+  test('with CC already on, captions start where the stream will start (its resume point), not at 0', async () => {
+    localStorage.setItem('lumen.captions', '1');
+    const { calls } = await setup([{ title: 'Film', req: { kind: 'vod', id: 'm1', start: 30 } }], {
+      'POST /api/p/1/play': { sessionId: 's1', url: '/stream/s1/index.m3u8', type: 'hls', offset: 0, seek: 30 },
+      'GET /api/captions': { available: true },
+      'POST /api/captions': { id: 'j1' },
+      'GET /api/captions/j1': { status: 'running', error: null, from: 30, at: 30, cues: [] },
+    });
+    fireEvent.click(screen.getByText('open 0'));
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST' && c.path === '/api/captions')?.body).toEqual({ sessionId: 's1', from: 30 }));
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/p/1/play').map((c) => c.body)).toEqual([{ kind: 'vod', id: 'm1', start: 30 }]);
+  });
+
+  test('captions finding the play session gone (server restarted): the stream is asked for again from where it is', async () => {
+    let p = 0;
+    const { calls } = await setup([{ title: 'Film', req: { kind: 'vod', id: 'm1' } }], {
+      'POST /api/p/1/play': () => ({ ...play, sessionId: `s${++p}`, url: `/f${p}.mp4` }),
+      'GET /api/captions': { available: true },
+      'POST /api/captions': (c: ApiCall) => ((c.body as { sessionId: string }).sessionId === 's1' ? reply(410, { error: 'Stream session expired' }) : { id: 'j2' }),
+      'GET /api/captions/j2': { status: 'running', error: null, from: 0, at: 0, cues: [] },
+    });
+    fireEvent.click(screen.getByText('open 0'));
+    await waitFor(() => expect(video().getAttribute('src')).toBe('/f1.mp4'));
+    Object.defineProperty(video(), 'readyState', { configurable: true, value: 4 });
+    timeUpdate(120.4);
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn live captions on' })); // s1 is gone
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/p/1/play').map((c) => (c.body as { start?: number }).start)).toEqual([undefined, 120]));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/captions').map((c) => (c.body as { sessionId: string }).sessionId)).toEqual(['s1', 's2']));
+    delete (video() as any).readyState;
   });
 
   test('downloads are captioned from their file; no CC for live TV or when the server has no captions', async () => {
@@ -419,6 +483,36 @@ describe('live captions (CC)', () => {
     fireEvent.click(screen.getByText('open 0'));
     await waitFor(() => expect(video().getAttribute('src')).toBe('/f.mp4'));
     expect(screen.queryByRole('button', { name: /live captions/ })).toBeNull();
+  });
+});
+
+describe('start over', () => {
+  test('a stream from the start (or a file) seeks back to 0 and plays; no new request; not for live TV', async () => {
+    const { calls } = await setup([{ title: 'Film', req: { kind: 'vod', id: 'm1' } }, { title: 'News', req: { kind: 'live', id: 'c1' } }]);
+    fireEvent.click(screen.getByText('open 0'));
+    await waitFor(() => expect(video().getAttribute('src')).toBe('/f.mp4'));
+    timeUpdate(300);
+    const play = vi.spyOn(video(), 'play').mockRejectedValueOnce(new Error('not allowed')); // refused autoplay is fine
+    fireEvent.click(screen.getByRole('button', { name: 'Play from the beginning' }));
+    expect(video().currentTime).toBe(0);
+    expect(play).toHaveBeenCalled();
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/p/1/play')).toHaveLength(1);
+
+    fireEvent.click(screen.getByText('open 1'));
+    await waitFor(() => expect(document.querySelector('.player-title')!.textContent).toBe('News'));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/p/1/play')).toHaveLength(2));
+    expect(screen.queryByRole('button', { name: 'Play from the beginning' })).toBeNull();
+  });
+
+  test('a stream converted from a later point is asked for again from 0', async () => {
+    let p = 0;
+    const { calls } = await setup([{ title: 'Film', req: { kind: 'episode', seriesKind: 'series', seriesId: 'sr1', cmd: 'c', episode: 2, start: 600 } }], {
+      'POST /api/p/1/play': () => ({ sessionId: `s${++p}`, url: `/stream/s${p}/index.m3u8`, type: 'hls', offset: p === 1 ? 600 : 0, seek: 0 }),
+    });
+    const plays = () => calls.filter((c) => c.method === 'POST' && c.path === '/api/p/1/play').map((c) => c.body as { start?: number });
+    fireEvent.click(screen.getByText('open 0'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play from the beginning' }));
+    await waitFor(() => expect(plays().map((b) => b.start)).toEqual([600, 0]));
   });
 });
 

@@ -1,11 +1,11 @@
 # Lumen server HTTP API
 
-All JSON. Errors: `{ "error": "message" }` with an HTTP status (400 validation, 401 login required, 404, 410 expired stream session, 502 portal/upstream failure, 504 stream start timeout). `:pid` = portal id.
+All JSON. Errors: `{ "error": "message" }` with an HTTP status (400 validation, 401 login required, 404, 409 stream session replaced by a newer one on the same portal (most providers allow one stream at a time), 410 expired stream session, 502 portal/upstream failure, 504 stream start timeout). `:pid` = portal id.
 
 Static: client routes (e.g. `/live`) return `index.html`; unknown `/api/*`, `/stream/*` and `/assets/*` paths return a JSON 404.
 
 When `APP_PASSWORD` is set, everything under `/api/*` (except `/api/auth*`) requires the `lumen_auth` cookie. Two exceptions let AirPlay receivers (which don't have the cookie) fetch video:
-- `/stream/<sid>/…`: the random, short-lived session id is the key (unknown or ended ids → 410). Starting a session (`POST /api/p/:pid/play`) still needs the cookie.
+- `/stream/<sid>/…`: the random, short-lived session id is the key (unknown or ended ids → 410; ids replaced by a newer stream on the same portal → 409, so the app doesn't take the stream back). Starting a session (`POST /api/p/:pid/play`) still needs the cookie.
 - `/api/downloads/:id/file?exp=…&sig=…`: a signed link from `GET /api/downloads/:id/link`, valid for 12 hours.
 
 ## Auth
@@ -59,9 +59,10 @@ When `APP_PASSWORD` is set, everything under `/api/*` (except `/api/auth*`) requ
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
 | POST | `/api/p/:pid/play` | `{kind:'live', id}` · `{kind:'vod', id, start?}` · `{kind:'episode', seriesKind, seriesId, cmd, episode, start?}` · `{kind:'catchup', channelId, programId}`; any of them may add `audio: n` (input audio track, server-converted streams) | `{sessionId, url, type: 'hls'\|'file'\|'ts', offset, seek}` |
+| GET | `/api/streams/:sid` | | `{ok: true}` while the play session exists; 409 replaced by a newer stream on the same portal, 410 unknown (ended, or the server restarted). The player asks this when it waits for data after it has played. |
 | GET | `/api/streams/:sid/tracks` | | `{native, audio: [{index, language, title, codec, channels}], selected}`. Server-converted (remux) streams only; others answer `{native: true, audio: [], selected: null}` and the player reads the tracks itself. Waits up to 20 s for ffmpeg's input listing. 410 unknown session. |
 | GET | `/stream/:sid/index.m3u8` | | HLS playlist (proxied or ffmpeg output) |
-| GET | `/stream/:sid/r?u=<base64url>` | | proxied HLS sub-resource (segment, key, variant playlist). Only origins this session's playlists referenced are allowed; anything else → 403. |
+| GET | `/stream/:sid/r?u=<base64url>` | `Range` supported | proxied HLS sub-resource (segment, key, variant playlist). Only origins this session's playlists referenced are allowed; anything else → 403. Movie/episode segments come from the session's cache (fetched from the provider once, for the player and live captions). MPEG-TS segments whose video decode times lag by 2 s or more are repaired: each carries the audio of its own time range, with the video's DTS and PCR moved forward (PTS unchanged), so the response can differ from the provider's bytes; `Range` applies to what is sent. |
 | GET | `/stream/:sid/segNNNNN.ts` | | ffmpeg segment |
 | GET | `/stream/:sid/file` | `Range` supported | proxied VOD file |
 | GET | `/stream/:sid/live.ts` | | raw TS passthrough |
@@ -72,7 +73,7 @@ Player contract: play `url`; if `seek > 0` seek there after metadata; report pro
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
 | GET | `/api/captions` | | `{available}`: the whisper model is installed |
-| POST | `/api/captions` | `{downloadId, from?}` or `{sessionId, from?}` (seconds) | `{id}`. Stops any other caption job first (one at a time). 503 not installed, 404 download not ready / session unknown or live TV, 400 neither id. |
+| POST | `/api/captions` | `{downloadId, from?}` or `{sessionId, from?}` (seconds) | `{id}`. Stops any other caption job first (one at a time). 503 not installed, 404 download not ready or live TV (`No captions for live TV yet`), 410 play session gone (`Stream session expired`: ask for the stream again), 409 play session replaced by a newer stream on the same portal (don't ask for it again), 400 neither id. |
 | GET | `/api/captions/:id?after=<s>` | | `{status: 'running'\|'done'\|'failed', error, from, at, cues: [{start, end, text}]}`: cues ending after `after`; `at` = transcribed up to (video seconds). 404 once stopped. |
 | DELETE | `/api/captions/:id` | | `{ok}`. Jobs not polled for 60 s stop on their own. |
 

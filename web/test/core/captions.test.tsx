@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { useRef } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -8,9 +8,9 @@ import { mockApi, newQueryClient, reply, type ApiCall } from '../utils';
 type Src = { downloadId: string } | { sessionId: string } | null;
 let api: { onTime: (t: number) => void };
 
-function Harness({ enabled, source }: { enabled: boolean; source: Src }) {
+function Harness({ enabled, source, onGone }: { enabled: boolean; source: Src; onGone?: () => void }) {
   const ref = useRef<HTMLVideoElement>(null);
-  const c = useLiveCaptions(enabled, source, ref);
+  const c = useLiveCaptions(enabled, source, ref, undefined, onGone);
   api = c;
   return (
     <div>
@@ -20,7 +20,7 @@ function Harness({ enabled, source }: { enabled: boolean; source: Src }) {
     </div>
   );
 }
-const show = (props: { enabled: boolean; source: Src }) => {
+const show = (props: { enabled: boolean; source: Src; onGone?: () => void }) => {
   const client = newQueryClient();
   const ui = (p: typeof props) => (
     <QueryClientProvider client={client}>
@@ -90,6 +90,63 @@ test('a seek back or far ahead restarts transcription there', async () => {
   await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(3));
 });
 
+test('seeking clears the old line at once, and keeps what was transcribed: seeking back into it needs no restart', async () => {
+  let n = 0;
+  const calls = mockApi({
+    'POST /api/captions': () => ({ id: `j${++n}` }),
+    'GET /api/captions/j1': { status: 'running', error: null, from: 0, at: 20, cues: [{ start: 5, end: 8, text: 'Early' }, { start: 18, end: 24, text: 'Across' }] },
+    'GET /api/captions/j2': { status: 'running', error: null, from: 500, at: 530, cues: [{ start: 500, end: 504, text: 'Far' }] },
+    'DELETE /api/captions/j1': { ok: true },
+    'DELETE /api/captions/j2': { ok: true },
+  });
+  const posts = () => calls.filter((c) => c.method === 'POST').map((c) => (c.body as { from: number }).from);
+  show({ enabled: true, source: { sessionId: 's1' } });
+  await waitFor(() => expect(posts()).toEqual([0]));
+  await tick();
+  act(() => api.onTime(6));
+  expect(text()).toBe('Early');
+
+  act(() => api.onTime(500)); // far ahead: restart, and the old line goes away now (even if paused)
+  expect(text()).toBe('');
+  act(() => api.onTime(500)); // still starting
+  expect(text()).toBe('');
+  await waitFor(() => expect(posts()).toEqual([0, 500]));
+  await tick();
+  act(() => api.onTime(501));
+  expect(text()).toBe('Far');
+
+  act(() => api.onTime(6)); // back into what the first job transcribed: shown at once, no restart
+  expect(text()).toBe('Early');
+  act(() => api.onTime(19)); // a cue running past the first job's end is kept up to it
+  expect(text()).toBe('Across');
+  expect(posts()).toEqual([0, 500]);
+
+  act(() => api.onTime(21)); // past it: transcribed from here; what came after (500…) is dropped
+  await waitFor(() => expect(posts()).toEqual([0, 500, 21]));
+  act(() => api.onTime(502));
+  await waitFor(() => expect(posts()).toEqual([0, 500, 21, 502]));
+});
+
+test('the line goes as soon as a seek starts, before the browser reports the new time', async () => {
+  mockApi({
+    'POST /api/captions': { id: 'j1' },
+    'GET /api/captions/j1': { status: 'running', error: null, from: 0, at: 20, cues: [{ start: 0, end: 10, text: 'Hello' }] },
+    'DELETE /api/captions/j1': { ok: true },
+  });
+  const { update } = show({ enabled: true, source: { downloadId: 'd1' } });
+  await tick();
+  act(() => api.onTime(5));
+  expect(text()).toBe('Hello');
+  const v = document.querySelector('video')!;
+  Object.defineProperty(v, 'currentTime', { configurable: true, writable: true, value: 15 });
+  fireEvent(v, new Event('seeking'));
+  expect(text()).toBe('');
+  update({ enabled: false, source: { downloadId: 'd1' } }); // off: seeks are not followed
+  act(() => api.onTime(5));
+  fireEvent(v, new Event('seeking'));
+  expect(text()).toBe('');
+});
+
 test('a job that disappeared is started again; failures and refusals are shown', async () => {
   let n = 0;
   const calls = mockApi({
@@ -108,6 +165,25 @@ test('a job that disappeared is started again; failures and refusals are shown',
   await waitFor(() => expect(status()).toBe('Captions: Live captions are not installed on this server'));
   await tick(); // no job: nothing to poll
   expect(calls.filter((c) => c.path === '/api/captions/j2')).toHaveLength(2);
+});
+
+test('a play session that is gone (the server restarted) is reported, so the stream can be asked for again', async () => {
+  mockApi({ 'POST /api/captions': reply(410, { error: 'Stream session expired' }) });
+  const onGone = vi.fn();
+  show({ enabled: true, source: { sessionId: 's1' }, onGone });
+  await waitFor(() => expect(status()).toBe('Captions: Stream session expired'));
+  expect(onGone).toHaveBeenCalledTimes(1);
+  show({ enabled: true, source: { sessionId: 's2' } }); // nobody listening: just shown
+  await waitFor(() => expect(screen.getAllByTestId('status').map((s) => s.textContent)).toEqual(['Captions: Stream session expired', 'Captions: Stream session expired']));
+});
+
+test('a play session replaced by a stream started elsewhere (409): shown, the stream is not asked for again', async () => {
+  const msg = 'Another stream started on this portal (the provider allows one at a time).';
+  mockApi({ 'POST /api/captions': reply(409, { error: msg }) });
+  const onGone = vi.fn();
+  show({ enabled: true, source: { sessionId: 's1' }, onGone });
+  await waitFor(() => expect(status()).toBe(`Captions: ${msg}`));
+  expect(onGone).not.toHaveBeenCalled();
 });
 
 test('a poll that answers after a restart is ignored', async () => {

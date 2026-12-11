@@ -29,28 +29,57 @@ export function useCaptionsAvailable() {
 
 /**
  * `source`: what the server should transcribe (a download or a play session), or null for none.
+ * `startAt`: where a source that is still loading will start playing (its resume point), in video seconds.
+ * `onGone`: the play session no longer exists on the server (it restarted): the caller asks for the stream again.
  * Returns the caption text for the current moment, a status line, and `onTime(videoSeconds)` to call
  * on every time update.
  */
-export function useLiveCaptions(enabled: boolean, source: { downloadId: string } | { sessionId: string } | null, videoRef: RefObject<HTMLVideoElement | null>) {
+export function useLiveCaptions(
+  enabled: boolean,
+  source: { downloadId: string } | { sessionId: string } | null,
+  videoRef: RefObject<HTMLVideoElement | null>,
+  startAt?: number,
+  onGone?: () => void,
+) {
   const [text, setText] = useState('');
   const [status, setStatus] = useState<string | null>(null);
   const job = useRef<{ id: string; from: number; at: number } | null>(null);
   const cues = useRef<Cue[]>([]);
+  /**
+   * Parts earlier jobs (of this source) transcribed, [from, to) seconds: their cues are kept, so seeking back
+   * into them shows captions at once instead of starting over.
+   */
+  const done = useRef<{ from: number; to: number }[]>([]);
   /** Bumped by every start/stop: a start that answers after a newer one (or after Off) is discarded. */
   const seq = useRef(0);
   const key = source ? JSON.stringify(source) : null;
+  const startAtRef = useRef(startAt);
+  startAtRef.current = startAt;
+  const onGoneRef = useRef(onGone);
+  onGoneRef.current = onGone;
 
-  const stop = useCallback(() => {
+  /** Ends the running job (the server stops it). */
+  const end = useCallback(() => {
     seq.current++;
     if (job.current) api(`/api/captions/${job.current.id}`, { method: 'DELETE' }).catch(() => {});
     job.current = null;
-    cues.current = [];
   }, []);
+
+  const stop = useCallback(() => {
+    end();
+    cues.current = [];
+    done.current = [];
+  }, [end]);
 
   const start = useCallback(
     async (from: number) => {
-      stop();
+      // Keep what is transcribed before `from`; everything after it is transcribed again by the new job.
+      const prev = job.current;
+      if (prev) done.current.push({ from: prev.from, to: prev.at });
+      end();
+      done.current = done.current.map((r) => ({ from: r.from, to: Math.min(r.to, from) })).filter((r) => r.to > r.from);
+      cues.current = cues.current.filter((c) => c.start < from).map((c) => ({ ...c, end: Math.min(c.end, from) }));
+      setText(''); // never leave the line from before the seek on screen
       const mine = ++seq.current;
       setStatus('Captions starting…');
       try {
@@ -61,16 +90,20 @@ export function useLiveCaptions(enabled: boolean, source: { downloadId: string }
         }
         job.current = { id: r.id, from, at: from };
       } catch (err: any) {
-        if (mine === seq.current) setStatus(`Captions: ${err.message}`);
+        if (mine !== seq.current) return;
+        setStatus(`Captions: ${err.message}`);
+        if (err.status === 410) onGoneRef.current?.();
       }
     },
-    [key, stop],
+    [key, end],
   );
 
-  // Start when turned on (or the source changes); stop when turned off or closed.
+  // Start when turned on (or the source changes); stop when turned off or closed. A source that is still
+  // loading reads 0 here: start where it will play instead of transcribing (and fetching) the wrong part.
   useEffect(() => {
     if (!enabled || !key) return;
-    start(videoRef.current!.currentTime);
+    const v = videoRef.current!;
+    start(v.readyState > 0 ? v.currentTime : (startAtRef.current ?? v.currentTime));
     return () => {
       stop();
       setText('');
@@ -104,10 +137,16 @@ export function useLiveCaptions(enabled: boolean, source: { downloadId: string }
 
   const onTime = useCallback(
     (t: number) => {
+      if (!enabled) return;
       const j = job.current;
-      if (!enabled || !j) return;
-      // Jumped back before the job's start, or far past what's transcribed: transcribe from here.
-      if (t < j.from - 2 || t > j.at + 60) {
+      if (!j) {
+        setText(''); // starting (or failed): nothing to show for this moment yet
+        return;
+      }
+      // Outside what this job covers (back before its start, or far past what it has transcribed) and
+      // outside what earlier jobs transcribed: transcribe from here.
+      const inJob = t >= j.from - 2 && t <= j.at + 60;
+      if (!inJob && !done.current.some((r) => t >= r.from && t < r.to)) {
         start(t);
         return;
       }
@@ -116,6 +155,16 @@ export function useLiveCaptions(enabled: boolean, source: { downloadId: string }
     },
     [enabled, start],
   );
+
+  // A seek: browsers report the new time (timeupdate) only once it has loaded, which can take seconds. The line
+  // from before the seek must not stay up meanwhile.
+  useEffect(() => {
+    if (!enabled) return;
+    const v = videoRef.current!;
+    const onSeeking = () => onTime(v.currentTime);
+    v.addEventListener('seeking', onSeeking);
+    return () => v.removeEventListener('seeking', onSeeking);
+  }, [enabled, onTime, videoRef]);
 
   return { text, status, onTime };
 }

@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { resolveUpstream, type PlayBody } from '../resolve.ts';
 import { getSetting } from '../db.ts';
 import { HttpError, intParam } from '../http.ts';
-import { createSession, handleStream, sessionTracks } from '../stream.ts';
+import { createSession, getSession, handleStream, sessionTracks } from '../stream.ts';
 
 export async function playRoutes(app: FastifyInstance) {
   app.post('/api/p/:pid/play', async (req) => {
@@ -17,6 +17,11 @@ export async function playRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/streams/:sid/tracks', async (req) => sessionTracks((req.params as { sid: string }).sid));
+  // The player asks this while it waits for data: is its stream still there (410: the server restarted; 409: replaced)?
+  app.get('/api/streams/:sid', async (req) => {
+    getSession((req.params as { sid: string }).sid);
+    return { ok: true };
+  });
 
   app.get('/stream/:sid/:file', handleStream);
 }

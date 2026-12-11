@@ -1,13 +1,16 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { buildApp } from '../src/app.ts';
 import { config } from '../src/config.ts';
 import { STB_UA } from '../src/stalker.ts';
-import { cleanupTick, createSession, hasFfmpeg, resetFfmpegCheck, sessionTracks, stopAllSessions, streamTiming } from '../src/stream.ts';
+import { cleanupTick, createSession, hasFfmpeg, resetFfmpegCheck, sessionTracks, stopAllSessions, streamTiming, upstreamLimits } from '../src/stream.ts';
+import { fixLimits } from '../src/tsfix.ts';
 import { closedPortUrl, startUpstream, tmpDir, waitFor } from './helpers/feat-util.ts';
 import { startMockPortal } from './helpers/mockPortal.ts';
+import { AUDIO_PID, laggingStream, pesTimes, VIDEO_PID } from './helpers/ts.ts';
 
 const realFfmpeg = config.ffmpegPath;
 const portal = await startMockPortal();
@@ -18,9 +21,119 @@ const headers = { 'User-Agent': STB_UA, 'X-User-Agent': 'Model: MAG250; Link: Wi
 let slowClosed = false;
 /** /flaky.m3u8 answers 404 this many more times, then serves a playlist. */
 let flakyLeft = 0;
+/** Requests per path (provider-like routes below). */
+let hits: Record<string, number> = {};
+/** /late-first.m3u8: its first (slow) try has answered. */
+let lateAnswered = false;
+/** /hang-once/*: paths that already hung once. */
+const hungOnce = new Set<string>();
+/** /tok/m<n>.mp4 links up to this n have expired (403); tokStatus, when set, is what they all answer. */
+let expiredUpTo = 0;
+let tokStatus = 0;
+let issued = 0;
+const VOD = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg1.ts\n#EXTINF:4,\nseg2.ts\n#EXT-X-ENDLIST\n';
+/** /lag/*: a stream packaged like the real provider's (video lagging 15 s: audio 2.5 segments after its picture), and one without lag. */
+const LAG = 15 * 90_000;
+const lagging = laggingStream({ count: 8, per: 6, lag: LAG });
+const plainTs = laggingStream({ count: 2, per: 3, lag: 0 });
+const lagList = (lines: string[]) => `#EXTM3U\n#EXT-X-TARGETDURATION:6\n${lines.map((l) => `#EXTINF:6,\n${l}\n`).join('')}#EXT-X-ENDLIST\n`;
+const lagPlaylists: Record<string, string> = {
+  '/lag/index.m3u8': lagList(lagging.segments.map((_, n) => `s${n}.ts`)),
+  '/lag/broken.m3u8': lagList(['s0.ts', 's1.ts', 's2.ts', 'bad3.ts', 's4.ts']),
+  '/lag/plain.m3u8': lagList(['p0.ts', 'p1.ts']),
+  '/lag/byterange.m3u8': lagList([`#EXT-X-BYTERANGE:${lagging.segments[0].length}@0\ns0.ts`, `#EXT-X-BYTERANGE:188@0\ns0.ts`]),
+};
 /** Upstream for edge cases: echoes request headers and serves odd responses. */
 const upstream = await startUpstream((req, res) => {
   const u = new URL(req.url!, 'http://x');
+  hits[u.pathname] = (hits[u.pathname] ?? 0) + 1;
+  // Like a flaky provider: requests that never get an answer.
+  if (u.pathname === '/hang.m3u8') return;
+  if (u.pathname.startsWith('/hang-once/') && !hungOnce.has(u.pathname)) return void hungOnce.add(u.pathname);
+  // The first try answers slowly but properly; later tries are refused at once (a second connection).
+  if (u.pathname === '/slow-ok.m3u8') {
+    if (hits[u.pathname] > 1) return void res.writeHead(403).end('one connection only');
+    return void setTimeout(() => res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }).end('#EXTM3U\n#EXTINF:2,\nseg.ts\n'), 300);
+  }
+  // The first try never answers; later ones are refused.
+  if (u.pathname === '/hang-then-403.m3u8') {
+    if (hits[u.pathname] > 1) res.writeHead(403).end('no');
+    return;
+  }
+  if (u.pathname === '/late-first.m3u8') {
+    // The first try answers after the second (which answers at once).
+    const first = hits[u.pathname] === 1;
+    return void setTimeout(
+      () => {
+        res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+        res.end('#EXTM3U\n#EXTINF:2,\nseg.ts\n');
+        if (first) lateAnswered = true;
+      },
+      first ? 300 : 0,
+    );
+  }
+  if (u.pathname === '/hang-once/live.m3u8' || u.pathname === '/hang-once/hedge.m3u8') {
+    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+    return res.end('#EXTM3U\n#EXTINF:2,\nseg.ts\n');
+  }
+  // A single-use play link (like a play_token): the first request is redirected, later ones refused.
+  if (u.pathname.startsWith('/once/')) {
+    res.writeHead(hits[u.pathname] === 1 ? 302 : 403, hits[u.pathname] === 1 ? { location: `/tok/${u.pathname.slice(6)}` } : {});
+    return res.end();
+  }
+  // A reusable play link that gives a new token link each time.
+  if (u.pathname === '/multi/movie.mp4') {
+    res.writeHead(302, { location: `/tok/m${++issued}.mp4` });
+    return res.end();
+  }
+  if (u.pathname === '/multi/event.m3u8') {
+    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+    return res.end('#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4,\nseg1.ts\n');
+  }
+  if (/^\/tok\/m\d+\.mp4$/.test(u.pathname)) {
+    const n = Number(u.pathname.match(/\d+/)![0]);
+    const status = tokStatus || (n <= expiredUpTo ? 403 : 200);
+    res.writeHead(status, { 'content-type': 'video/mp4' });
+    return res.end(status === 200 ? `movie ${n}` : 'no');
+  }
+  if (u.pathname === '/tok/slow-once.m3u8' && !hungOnce.has(u.pathname)) return void hungOnce.add(u.pathname);
+  if (u.pathname === '/tok/vod.m3u8' || u.pathname === '/tok/both.m3u8' || u.pathname === '/tok/slow-once.m3u8') {
+    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+    return res.end(VOD);
+  }
+  if (/^\/tok\/seg\d\.ts$/.test(u.pathname)) {
+    res.writeHead(200, { 'content-type': 'video/mp2t' });
+    return res.end(`SEG${u.pathname[8]}`);
+  }
+  if (u.pathname === '/tok/notype.ts') {
+    res.writeHead(200);
+    return res.end('RAW');
+  }
+  if (u.pathname === '/tok/bad.ts') {
+    res.writeHead(500);
+    return res.end('boom');
+  }
+  if (u.pathname === '/tok/stall.ts') {
+    res.writeHead(200, { 'content-type': 'video/mp2t' });
+    return void res.write('part');
+  }
+  if (u.pathname === '/tok/variant') {
+    res.writeHead(200, { 'content-type': 'application/x-mpegurl' });
+    return res.end('#EXTM3U\n#EXTINF:4,\nseg1.ts\n#EXT-X-ENDLIST\n');
+  }
+  if (lagPlaylists[u.pathname]) {
+    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+    return res.end(lagPlaylists[u.pathname]);
+  }
+  const lagSeg = /^\/lag\/([sp])(\d)\.ts$/.exec(u.pathname);
+  if (lagSeg) {
+    res.writeHead(200, { 'content-type': 'video/mp2t' });
+    return res.end((lagSeg[1] === 's' ? lagging : plainTs).segments[Number(lagSeg[2])]);
+  }
+  if (u.pathname === '/lag/bad3.ts') {
+    res.writeHead(500);
+    return res.end('boom');
+  }
   if (u.pathname === '/empty') {
     res.writeHead(204, { etag: '"e1"', 'last-modified': 'Wed, 01 Jan 2025 00:00:00 GMT' });
     return res.end();
@@ -69,6 +182,9 @@ const upstream = await startUpstream((req, res) => {
 
 afterEach(() => {
   stopAllSessions();
+  Object.assign(upstreamLimits, { hedgeMs: 2000, answerMs: 10_000, tries: 3, segmentMs: 60_000, cacheLimitBytes: 1.5e9 });
+  hits = {};
+  expiredUpTo = tokStatus = 0;
   delete process.env.FAKE_FFMPEG;
   delete process.env.FAKE_FFMPEG_ARGS;
   delete process.env.FAKE_FFMPEG_AUDIO;
@@ -158,11 +274,30 @@ describe('createSession mode detection', () => {
     const first = await createSession({ portalId: pid, upstream: `${portal.base}/movie/a.mp4`, headers, live: false });
     const second = await createSession({ portalId: pid, upstream: `${portal.base}/movie/a.mp4`, headers, live: false });
     expect(second.sessionId).not.toBe(first.sessionId);
-    const gone = await get(first.url);
-    expect(gone.statusCode).toBe(410);
-    expect(gone.json()).toEqual({ error: 'Stream session expired' });
+    // The replaced one says so (409), so the player doesn't take the stream back; unknown ones are 410.
+    const replaced = await get(first.url);
+    expect(replaced.statusCode).toBe(409);
+    expect(replaced.json()).toEqual({ error: 'Another stream started on this portal (the provider allows one at a time).' });
     expect((await get(second.url)).statusCode).toBe(200);
     expect((await get(other.url)).statusCode).toBe(200);
+    expect((await get(`/stream/unknown-session/file`)).statusCode).toBe(410);
+  });
+
+  test('the player can ask whether its session is still there: ok, 409 replaced, 410 unknown (server restarted)', async () => {
+    const pid = nextPid();
+    const first = await createSession({ portalId: pid, upstream: `${portal.base}/movie/a.mp4`, headers, live: false });
+    expect((await get(`/api/streams/${first.sessionId}`)).json()).toEqual({ ok: true });
+    await createSession({ portalId: pid, upstream: `${portal.base}/movie/a.mp4`, headers, live: false });
+    expect((await get(`/api/streams/${first.sessionId}`)).statusCode).toBe(409);
+    const gone = await get('/api/streams/never-was');
+    expect(gone.statusCode).toBe(410);
+    expect(gone.json()).toEqual({ error: 'Stream session expired' });
+    // Only the latest 100 replaced sessions are remembered.
+    const ids = [first.sessionId];
+    for (let i = 0; i < 101; i++) ids.push((await createSession({ portalId: pid, upstream: `${portal.base}/movie/a.mp4`, headers, live: false })).sessionId);
+    expect((await get(`/api/streams/${ids[0]}`)).statusCode).toBe(410);
+    expect((await get(`/api/streams/${ids[1]}`)).statusCode).toBe(409);
+    expect((await get(`/api/streams/${ids[100]}`)).statusCode).toBe(409);
   });
 });
 
@@ -298,6 +433,292 @@ describe('HLS proxy', () => {
   });
 });
 
+describe('flaky providers: no answer → tried again', () => {
+  test('a request without an answer within answerMs is tried again; after the last try → 502', async () => {
+    Object.assign(upstreamLimits, { answerMs: 100, hedgeMs: 5000 });
+    const ok = await createSession({ portalId: nextPid(), upstream: `${upstream.base}/hang-once/live.m3u8`, headers, live: true });
+    const res = await get(ok.url);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain(`/stream/${ok.sessionId}/r?u=`);
+    expect(hits['/hang-once/live.m3u8']).toBe(2);
+
+    const dead = await createSession({ portalId: nextPid(), upstream: `${upstream.base}/hang.m3u8`, headers, live: true });
+    const gaveUp = await get(dead.url);
+    expect(gaveUp.statusCode).toBe(502);
+    expect(gaveUp.json()).toEqual({ error: 'Upstream error: the provider did not answer' });
+    expect(hits['/hang.m3u8']).toBe(3);
+  });
+
+  test('a redirect target without an answer is tried again on its own (the play link is single-use)', async () => {
+    Object.assign(upstreamLimits, { answerMs: 100, hedgeMs: 5000 });
+    const r = await createSession({ portalId: nextPid(), upstream: `${upstream.base}/once/slow-once.m3u8`, headers, live: false });
+    const res = await get(r.url);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain(enc(`${upstream.base}/tok/seg1.ts`));
+    expect(hits['/once/slow-once.m3u8']).toBe(1);
+    expect(hits['/tok/slow-once.m3u8']).toBe(2);
+  });
+
+  test('without an answer after hedgeMs another try starts alongside; the first answer is used, the others cancelled', async () => {
+    Object.assign(upstreamLimits, { answerMs: 5000, hedgeMs: 100 });
+    const t0 = Date.now();
+    const r = await createSession({ portalId: nextPid(), upstream: `${upstream.base}/hang-once/hedge.m3u8`, headers, live: true });
+    expect((await get(r.url)).statusCode).toBe(200);
+    expect(Date.now() - t0).toBeLessThan(2000); // not the 5 s answer deadline
+    expect(hits['/hang-once/hedge.m3u8']).toBe(2);
+
+    // Both tries answer (the first late): the second is used, the late one dropped.
+    const late = await createSession({ portalId: nextPid(), upstream: `${upstream.base}/late-first.m3u8`, headers, live: true });
+    const res = await get(late.url);
+    expect(res.body).toContain('#EXTM3U');
+    await waitFor(() => lateAnswered, 5000, 'late answer');
+    expect(hits['/late-first.m3u8']).toBe(2);
+
+    // Every try at once: the last one's error is reported.
+    Object.assign(upstreamLimits, { answerMs: 300, hedgeMs: 20 });
+    const dead = await createSession({ portalId: nextPid(), upstream: `${upstream.base}/hang.m3u8`, headers, live: true });
+    expect((await get(dead.url)).json()).toEqual({ error: 'Upstream error: the provider did not answer' });
+    expect(hits['/hang.m3u8']).toBe(3);
+  });
+
+  test('a refusal from another try does not beat a slow proper answer; it counts once no other try is left', async () => {
+    Object.assign(upstreamLimits, { answerMs: 5000, hedgeMs: 50 });
+    const slow = await createSession({ portalId: nextPid(), upstream: `${upstream.base}/slow-ok.m3u8`, headers, live: true });
+    const ok = await get(slow.url);
+    expect(ok.statusCode).toBe(200);
+    expect(ok.body).toContain('#EXTM3U');
+    expect(hits['/slow-ok.m3u8']).toBe(3);
+
+    Object.assign(upstreamLimits, { answerMs: 400 });
+    const refused = await createSession({ portalId: nextPid(), upstream: `${upstream.base}/hang-then-403.m3u8`, headers, live: true });
+    const res = await get(refused.url);
+    expect(res.json()).toEqual({ error: 'Upstream responded HTTP 403' });
+    expect(hits['/hang-then-403.m3u8']).toBe(3);
+  });
+
+  test('no more tries once the player has gone', async () => {
+    Object.assign(upstreamLimits, { answerMs: 300, hedgeMs: 5000 });
+    const server = await buildApp({ logger: false });
+    const addr = await server.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      await withoutFfmpeg(async () => {
+        const r = await createSession({ portalId: nextPid(), upstream: `${upstream.base}/hang.m3u8`, headers, live: true });
+        const ac = new AbortController();
+        const pending = fetch(`${addr}${r.url}`, { signal: ac.signal }).catch(() => 'aborted');
+        await waitFor(() => hits['/hang.m3u8'] === 1, 5000, 'first try');
+        ac.abort();
+        expect(await pending).toBe('aborted');
+        await new Promise((res) => setTimeout(res, 800));
+        expect(hits['/hang.m3u8']).toBe(1);
+      });
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe('movies and episodes: the provider is asked once', () => {
+  const vod = (link: string) => createSession({ portalId: nextPid(), upstream: `${upstream.base}${link}`, headers, live: false });
+
+  test('a single-use play link: the playlist is kept, segments are fetched once and shared', async () => {
+    const r = await vod('/once/vod.m3u8');
+    const first = await get(r.url);
+    expect(first.statusCode).toBe(200);
+    const seg = (n: number) => first.body.split('\n').find((l) => l.endsWith(enc(`${upstream.base}/tok/seg${n}.ts`)))!;
+    expect(seg(1)).toBe(`/stream/${r.sessionId}/r?u=${enc(`${upstream.base}/tok/seg1.ts`)}`);
+    expect((await get(r.url)).body).toBe(first.body); // kept: the play link isn't asked again (it would refuse)
+    expect(hits['/once/vod.m3u8']).toBe(1);
+
+    // Two requests at the same time (e.g. the player asking twice): the play link is followed once.
+    const both = await vod('/once/both.m3u8');
+    const [x, y] = await Promise.all([get(both.url), get(both.url)]);
+    expect([x.statusCode, y.statusCode]).toEqual([200, 200]);
+    expect(hits['/once/both.m3u8']).toBe(1);
+
+    const [a, b] = await Promise.all([get(seg(1)), get(seg(1))]); // two at once: one download
+    const c = await get(seg(1));
+    for (const x of [a, b, c]) {
+      expect(x.statusCode).toBe(200);
+      expect(x.body).toBe('SEG1');
+      expect(x.headers).toMatchObject({ 'content-type': 'video/mp2t', 'content-length': '4' });
+    }
+    expect(hits['/tok/seg1.ts']).toBe(1);
+    // Byte ranges (Safari asks segments that way) come from the cache too.
+    const range = async (r: string) => {
+      const x = await get(seg(1), { range: r });
+      return [x.statusCode, x.body, x.headers['content-range'] ?? null, x.headers['content-length']];
+    };
+    expect(await range('bytes=0-')).toEqual([206, 'SEG1', 'bytes 0-3/4', '4']);
+    expect(await range('bytes=1-2')).toEqual([206, 'EG', 'bytes 1-2/4', '2']);
+    expect(await range('bytes=2-99')).toEqual([206, 'G1', 'bytes 2-3/4', '2']);
+    expect(await range('bytes=-3')).toEqual([206, 'EG1', 'bytes 1-3/4', '3']);
+    expect(await range('bytes=-9')).toEqual([206, 'SEG1', 'bytes 0-3/4', '4']);
+    expect(await range('bytes=0-1,3-3')).toEqual([200, 'SEG1', null, '4']); // several ranges: all of it
+    expect(await range('bytes=-')).toEqual([200, 'SEG1', null, '4']);
+    expect((await range('bytes=9-'))[0]).toBe(416);
+    expect(hits['/tok/seg1.ts']).toBe(1);
+
+    const dir = fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('lumen-'));
+    stopAllSessions();
+    await waitFor(() => fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('lumen-')).length < dir.length, 5000, 'cache removal');
+  });
+
+  test('segments without a type are MPEG-TS; a playlist served as a segment is rewritten; sub-playlists are not cached', async () => {
+    const r = await vod('/tok/vod.m3u8');
+    await get(r.url);
+    const raw = await get(`/stream/${r.sessionId}/r?u=${enc(`${upstream.base}/tok/notype.ts`)}`);
+    expect(raw.headers['content-type']).toBe('video/mp2t');
+    expect(raw.body).toBe('RAW');
+    const variant = await get(`/stream/${r.sessionId}/r?u=${enc(`${upstream.base}/tok/variant`)}`);
+    expect(variant.headers['content-type']).toBe('application/vnd.apple.mpegurl');
+    expect(variant.body).toBe(`#EXTM3U\n#EXTINF:4,\n/stream/${r.sessionId}/r?u=${enc(`${upstream.base}/tok/seg1.ts`)}\n#EXT-X-ENDLIST\n`);
+    const sub = `/stream/${r.sessionId}/r?u=${enc(`${upstream.base}/tok/vod.m3u8`)}`;
+    await get(sub);
+    await get(sub);
+    expect(hits['/tok/vod.m3u8']).toBe(3);
+  });
+
+  test('a play link that cannot be reached: 502, and the next request tries it again', async () => {
+    upstreamLimits.tries = 1;
+    const closed = await closedPortUrl();
+    const r = await createSession({ portalId: nextPid(), upstream: `${closed}/vod.m3u8`, headers, live: false });
+    for (let i = 0; i < 2; i++) expect((await get(r.url)).json()).toEqual({ error: 'Upstream error: ECONNREFUSED' });
+  });
+
+  test('an unfinished playlist is asked again each time (it grows)', async () => {
+    const r = await vod('/multi/event.m3u8');
+    await get(r.url);
+    await get(r.url);
+    expect(hits['/multi/event.m3u8']).toBe(2);
+  });
+
+  test('a failing segment is not kept: 502 after the tries, and the next request tries again', async () => {
+    upstreamLimits.tries = 2;
+    const r = await vod('/tok/vod.m3u8');
+    const url = `/stream/${r.sessionId}/r?u=${enc(`${upstream.base}/tok/bad.ts`)}`;
+    const res = await get(url);
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: 'Upstream responded HTTP 500' });
+    expect(hits['/tok/bad.ts']).toBe(2);
+    await get(url);
+    expect(hits['/tok/bad.ts']).toBe(4);
+  });
+
+  test('a segment that stalls mid-way is given up after segmentMs and tried again', async () => {
+    Object.assign(upstreamLimits, { tries: 2, segmentMs: 150 });
+    const r = await vod('/tok/vod.m3u8');
+    const res = await get(`/stream/${r.sessionId}/r?u=${enc(`${upstream.base}/tok/stall.ts`)}`);
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: 'Upstream error: the provider did not send it in time' });
+    expect(hits['/tok/stall.ts']).toBe(2);
+  });
+
+  test('ending the session stops a segment download', async () => {
+    const r = await vod('/tok/vod.m3u8');
+    const pending = get(`/stream/${r.sessionId}/r?u=${enc(`${upstream.base}/tok/stall.ts`)}`);
+    await waitFor(() => hits['/tok/stall.ts'] === 1, 5000, 'download started');
+    stopAllSessions();
+    const res = await pending;
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: 'Upstream error: stream ended' });
+    expect(hits['/tok/stall.ts']).toBe(1);
+  });
+
+  test('the cache is bounded: the oldest segments go first', async () => {
+    upstreamLimits.cacheLimitBytes = 6;
+    const r = await vod('/tok/vod.m3u8');
+    await get(r.url); // the playlist: segments are checked for repair (and the result kept with them)
+    const seg = (n: number) => get(`/stream/${r.sessionId}/r?u=${enc(`${upstream.base}/tok/seg${n}.ts`)}`);
+    await seg(1);
+    await seg(2); // 8 bytes > 6: seg1 dropped
+    await seg(2);
+    expect(hits['/tok/seg2.ts']).toBe(1);
+    expect((await seg(1)).body).toBe('SEG1');
+    expect(hits['/tok/seg1.ts']).toBe(2);
+  });
+
+  test('file mode: ranges go where the play link led; an expired link asks the play link again; 5xx is not expiry', async () => {
+    const r = await vod('/multi/movie.mp4');
+    expect(r.type).toBe('file');
+    expect((await get(r.url, { range: 'bytes=0-' })).body).toBe('movie 1');
+    expect((await get(r.url, { range: 'bytes=0-' })).body).toBe('movie 1');
+    expect(hits['/multi/movie.mp4']).toBe(1);
+    expiredUpTo = 1;
+    expect((await get(r.url)).body).toBe('movie 2');
+    expect(hits['/multi/movie.mp4']).toBe(2);
+    tokStatus = 500;
+    expect((await get(r.url)).json()).toEqual({ error: 'Upstream responded HTTP 500' });
+    expect(hits['/multi/movie.mp4']).toBe(2);
+  });
+});
+
+describe('segments whose video lags their audio (tsfix.ts)', () => {
+  const vod = async (link: string) => {
+    const r = await createSession({ portalId: nextPid(), upstream: `${upstream.base}${link}`, headers, live: false });
+    expect((await get(r.url)).statusCode).toBe(200); // the playlist (segment order)
+    return (name: string, h: Record<string, string> = {}) => get(`/stream/${r.sessionId}/r?u=${enc(`${upstream.base}/lag/${name}`)}`, h);
+  };
+  const lagHits = () => Object.entries(hits).reduce((n, [k, v]) => n + (/^\/lag\/.*\.ts$/.test(k) ? v : 0), 0);
+  const audioOf = (body: Buffer) => pesTimes(body, AUDIO_PID).map((a) => a.pts);
+  const audioFor = (j: number) => lagging.audio.filter((t) => t >= lagging.starts[j] && t < lagging.starts[j + 1]);
+  afterEach(() => {
+    fixLimits.ahead = 40;
+  });
+
+  test('each segment is repaired once, from the few provider segments its audio is in; Range is served from the repaired file', async () => {
+    const seg = await vod('/lag/index.m3u8');
+    const first = await seg('s0.ts');
+    expect(first.statusCode).toBe(200);
+    const body = first.rawPayload;
+    expect(audioOf(lagging.segments[0])).toEqual([]); // as the provider sends it: no audio
+    expect(audioOf(body)).toEqual(audioFor(0));
+    expect(pesTimes(body, VIDEO_PID).map((v) => v.dts)).toEqual(pesTimes(lagging.segments[0], VIDEO_PID).map((v) => v.dts + LAG));
+    expect(first.headers).toMatchObject({ 'content-type': 'video/mp2t', 'content-length': String(body.length) });
+    expect([hits['/lag/s5.ts'], hits['/lag/s6.ts'], hits['/lag/s7.ts']]).toEqual([undefined, undefined, undefined]);
+
+    const before = lagHits();
+    const part = await seg('s0.ts', { range: 'bytes=188-375' });
+    expect(part.statusCode).toBe(206);
+    expect(part.headers['content-range']).toBe(`bytes 188-375/${body.length}`);
+    expect(part.rawPayload.equals(body.subarray(188, 376))).toBe(true);
+    expect(lagHits()).toBe(before);
+
+    // The next one reuses what was fetched (one new segment, one read ahead).
+    expect(audioOf((await seg('s1.ts')).rawPayload)).toEqual(audioFor(1));
+    expect(lagHits()).toBeLessThanOrEqual(before + 2);
+    for (const n of [2, 6, 7]) expect(audioOf((await seg(`s${n}.ts`)).rawPayload)).toEqual(lagging.audio.filter((t) => t >= lagging.starts[n] && t < (lagging.starts[n + 1] ?? Infinity)));
+    expect(Object.values(hits).every((n) => n === 1)).toBe(true); // each provider segment fetched once
+  });
+
+  test('a playlist whose segments share a file (byte ranges), or a stream without lag: segments as the provider sent them', async () => {
+    const shared = await vod('/lag/byterange.m3u8');
+    expect((await shared('s0.ts')).rawPayload.equals(lagging.segments[0])).toBe(true);
+    const plain = await vod('/lag/plain.m3u8');
+    for (let i = 0; i < 2; i++) expect((await plain('p0.ts')).rawPayload.equals(plainTs.segments[0])).toBe(true);
+    expect(hits['/lag/p0.ts']).toBe(1);
+  });
+
+  test('a segment the repair needs fails: 502, and asking again tries again', async () => {
+    upstreamLimits.tries = 1;
+    const seg = await vod('/lag/broken.m3u8');
+    const res = await seg('s0.ts');
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: 'Upstream responded HTTP 500' });
+    expect((await seg('s0.ts')).statusCode).toBe(502);
+    expect(hits['/lag/bad3.ts']).toBe(2);
+    expect(hits['/lag/s0.ts']).toBe(1);
+  });
+
+  test('a repair reads at most fixLimits.ahead segments past the one asked for', async () => {
+    fixLimits.ahead = 1;
+    const seg = await vod('/lag/index.m3u8');
+    const res = await seg('s0.ts');
+    expect(res.statusCode).toBe(200);
+    expect(audioOf(res.rawPayload)).toEqual([]); // its audio is further on
+    expect(Object.keys(hits).filter((k) => k.endsWith('.ts')).sort()).toEqual(['/lag/s0.ts', '/lag/s1.ts']);
+  });
+});
+
 describe('file / ts proxy', () => {
   test('file mode supports byte ranges', async () => {
     const r = await createSession({ portalId: nextPid(), upstream: `${portal.base}/movie/m.mp4`, headers, live: false });
@@ -401,6 +822,9 @@ describe('remux (ffmpeg → HLS)', () => {
     expect(at('-headers')).toBe('X-User-Agent: Model: MAG250; Link: WiFi\r\nCookie: mac=x\r\n');
     expect(at('-i')).toBe(`${portal.base}/live/ts/1`);
     expect(args).not.toContain('-ss');
+    expect(at('-reconnect_streamed')).toBe('1');
+    expect(at('-reconnect_on_network_error')).toBe('1');
+    expect(at('-rw_timeout')).toBe('15000000'); // a connection that never answers fails (and reconnects) after 15 s
     expect(at('-hls_list_size')).toBe('8');
     expect(at('-hls_flags')).toBe('delete_segments+omit_endlist+independent_segments');
     expect(args).not.toContain('-hls_playlist_type');
@@ -422,6 +846,7 @@ describe('remux (ffmpeg → HLS)', () => {
     const at = (flag: string) => args[args.indexOf(flag) + 1];
     expect(at('-ss')).toBe('95');
     expect(args.indexOf('-ss')).toBeLessThan(args.indexOf('-i'));
+    expect(args).not.toContain('-reconnect_streamed'); // a file without Content-Length would be fetched again forever
     expect(at('-user_agent')).toBe('Mozilla/5.0');
     expect(at('-headers')).toBe('Cookie: c=1\r\n');
     expect(at('-hls_list_size')).toBe('0');
@@ -439,7 +864,7 @@ describe('remux (ffmpeg → HLS)', () => {
     // Replacing a session whose ffmpeg already exited must not try to kill it again.
     delete process.env.FAKE_FFMPEG;
     const r2 = await createSession({ portalId: pid, upstream: `${portal.base}/movie/a.mp4`, headers, live: false });
-    expect((await get(r.url)).statusCode).toBe(410);
+    expect((await get(r.url)).statusCode).toBe(409);
     expect(r2.type).toBe('file');
   });
 
