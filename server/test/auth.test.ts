@@ -24,9 +24,9 @@ afterEach(async () => {
   resetTotp();
 });
 
-async function build(password: string) {
+async function build(password: string, trustProxy: string[] | false = false) {
   config.appPassword = password;
-  const app = Fastify();
+  const app = Fastify({ trustProxy });
   registerAuth(app);
   app.get('/api/thing', async () => ({ thing: 1 }));
   app.get('/stream/x', async () => 'stream');
@@ -387,15 +387,52 @@ describe('auth enabled: hardening', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  test('cookies are Secure over HTTPS', async () => {
-    const app = await build('secret');
+  test('cookies are Secure over HTTPS (X-Forwarded-Proto from a trusted proxy)', async () => {
+    const app = await build('secret', ['10.0.2.2']);
     const headers = { 'x-forwarded-proto': 'https' };
-    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { password: 'secret' }, headers });
+    const remoteAddress = '10.0.2.2';
+    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { password: 'secret' }, headers, remoteAddress });
     expect(login.headers['set-cookie']).toMatch(/; Secure$/);
     const cookie = `lumen_pending=${cookieOf(login, 'lumen_pending')}`;
     const { secret } = (await app.inject({ url: '/api/auth/enroll', headers: { cookie } })).json();
-    const res = await app.inject({ method: 'POST', url: '/api/auth/totp', payload: { code: codeFor(secret) }, headers: { ...headers, cookie } });
+    const res = await app.inject({ method: 'POST', url: '/api/auth/totp', payload: { code: codeFor(secret) }, headers: { ...headers, cookie }, remoteAddress });
     expect((res.headers['set-cookie'] as string[])[0]).toMatch(/; Secure$/);
+  });
+
+  test('X-Forwarded-Proto from an untrusted sender is ignored', async () => {
+    const trusted = await build('secret', ['10.0.2.2']);
+    const headers = { 'x-forwarded-proto': 'https' };
+    const fromOther = await trusted.inject({ method: 'POST', url: '/api/auth/login', payload: { password: 'secret' }, headers, remoteAddress: '203.0.113.9' });
+    expect(fromOther.headers['set-cookie']).not.toMatch(/Secure/);
+    const noProxy = await build('secret');
+    const ignored = await noProxy.inject({ method: 'POST', url: '/api/auth/login', payload: { password: 'secret' }, headers, remoteAddress: '10.0.2.2' });
+    expect(ignored.headers['set-cookie']).not.toMatch(/Secure/);
+  });
+
+  test('the lockout key is the client address from a trusted proxy, and a spoofed X-Forwarded-For does not help', async () => {
+    const app = await build('secret', ['10.0.2.2', '172.16.0.0/12']);
+    const attempt = (headers: Record<string, string>, remoteAddress: string) =>
+      app.inject({ method: 'POST', url: '/api/auth/login', payload: { password: 'wrong' }, headers, remoteAddress });
+    // The attacker rotates the header; the proxy appends the real address, which is what counts.
+    for (let i = 0; i < loginLimits.maxFails; i++) {
+      expect((await attempt({ 'x-forwarded-for': `6.6.6.${i}, 198.51.100.7` }, '10.0.2.2')).statusCode).toBe(401);
+    }
+    expect((await attempt({ 'x-forwarded-for': '1.2.3.4, 198.51.100.7' }, '172.18.0.1')).statusCode).toBe(429);
+    // Another real client behind the same proxy is not locked out.
+    expect((await attempt({ 'x-forwarded-for': '198.51.100.8' }, '10.0.2.2')).statusCode).toBe(401);
+    // Direct to the app (not via a trusted proxy): the header is ignored, so rotating it doesn't reset anything.
+    for (let i = 0; i < loginLimits.maxFails; i++) await attempt({ 'x-forwarded-for': `9.9.9.${i}` }, '203.0.113.50');
+    expect((await attempt({ 'x-forwarded-for': '8.8.8.8' }, '203.0.113.50')).statusCode).toBe(429);
+  });
+
+  test('the authenticator label is the public host name behind a trusted proxy', async () => {
+    const app = await build('secret', ['10.0.2.2']);
+    const { cookie } = await password(app, 'secret', '10.0.2.2');
+    const headers = { cookie, host: 'lumen.internal', 'x-forwarded-host': 'tv.example.com' };
+    const viaProxy = (await app.inject({ url: '/api/auth/enroll', headers, remoteAddress: '10.0.2.2' })).json();
+    expect(viaProxy.otpauthUrl).toContain('Lumen%20TV:tv.example.com?');
+    const direct = (await app.inject({ url: '/api/auth/enroll', headers, remoteAddress: '203.0.113.9' })).json();
+    expect(direct.otpauthUrl).toContain('Lumen%20TV:lumen.internal?');
   });
 
   test('a missing code body is a wrong code', async () => {

@@ -13,10 +13,12 @@ import { portalRoutes } from './routes/portals.ts';
 import { userRoutes } from './routes/user.ts';
 
 /** Builds the Fastify app (routes, auth, static web build). Does not listen — see index.ts. */
-export async function buildApp(opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
+export async function buildApp(opts: { logger?: boolean; trustProxy?: string[] | false } = {}): Promise<FastifyInstance> {
   const app = Fastify({
     logger: opts.logger === false ? false : { level: process.env.LOG_LEVEL ?? 'info' },
     bodyLimit: 1 << 20,
+    // Client address and protocol come from X-Forwarded-* only when the sender is a listed proxy.
+    trustProxy: opts.trustProxy ?? config.trustProxy,
     logController: new LogController({ disableRequestLogging: true }),
   });
 

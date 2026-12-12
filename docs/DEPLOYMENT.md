@@ -105,11 +105,40 @@ Restart=always
   - Set `APP_PASSWORD` (this also turns on the two-factor login) and set up the authenticator straight away.
   - Put a TLS reverse proxy in front: Caddy, Traefik, or nginx, sending `X-Forwarded-Proto: https`. The login cookies are `HttpOnly` (`SameSite=Lax` for the session, `Strict` for the 5-minute pending login), and `Secure` over HTTPS.
   - Proxy `/stream/*` without buffering, and allow long responses.
+- Set `TRUST_PROXY` to the proxy's addresses (below), so lockouts count real client addresses.
 - Portal credentials, including the optional portal login password, are stored unencrypted in `data/lumen.db`. Protect the data directory.
 - `/api/img` (images for HTTPS pages) only fetches from your portals' hosts and the hosts of their stored logos and posters.
 - The container runs as the unprivileged `node` user; its entrypoint gives `/data` to that user on start (older installs created it as root).
 - See [SECURITY.md](../SECURITY.md) for the full security model.
 - Streaming goes through the server: each viewer's bandwidth passes through it once. ffmpeg remux copies the video and only re-encodes the audio to AAC, so CPU use is low.
+
+## Public access via reverse proxy
+
+To publish Lumen on a public HTTPS name, run a TLS reverse proxy on the host in front of it (a Caddy setup with automatic certificates is kept in a separate `home-proxy` repository) and tell Lumen which senders to believe.
+
+Lumen uses `X-Forwarded-For` (client address for the login lockout), `X-Forwarded-Proto` (the `Secure` cookie flag) and `X-Forwarded-Host` (the authenticator label) **only from addresses listed in `TRUST_PROXY`**. Unset, it trusts nobody and uses the socket address and Host header. The proxy must replace, not append to, any `X-Forwarded-For` a client sends (Caddy's `reverse_proxy` does this unless you list `trusted_proxies`).
+
+**Standalone / Docker on the proxy's host.** Put the address the app sees the proxy connect from in `TRUST_PROXY`. With Docker's published port that is the bridge gateway (`docker network inspect <project>_default`, usually in `172.16.0.0/12`). Check it: `docker compose exec lumen sh -c 'ss -tn | grep 8787'`, or log `req.ip` while using LOG_LEVEL=debug.
+
+**NUC VirtualBox VM.** Two hops reach the app:
+
+| Path | What the app sees as the sender | Headers |
+| --- | --- | --- |
+| Reverse proxy on the NUC → `127.0.0.1:8787` → VirtualBox NAT port forward → VM → Docker | `10.0.2.2` (VirtualBox NAT gateway as seen by the guest), or the Docker bridge gateway if Docker relays it | Proxy's `X-Forwarded-For` (real client), `-Proto: https`, `-Host` |
+| Tailscale Serve in the VM → `127.0.0.1:8787` → Docker's relay | The Docker bridge gateway (an address in `172.16.0.0/12`) | Serve's `X-Forwarded-For` (tailnet address) |
+
+So, in the VM's `~/lumen-tv/.env`:
+
+```bash
+TRUST_PROXY=10.0.2.2,172.16.0.0/12
+```
+
+`172.16.0.0/12` is only reachable from inside the VM (Docker's own bridge ranges), so it doesn't let outside clients forge headers. If your Docker uses a 192.168.x.x bridge, list that range instead. Then recreate the container: `cd ~/lumen-tv && sudo docker compose up -d`.
+
+- `~/lumen-tv/.env` in the VM is local to the guest. Terraform and auto-deploy create it once and never overwrite or sync it; edit it in the guest. `docker-compose.yml` (synced by auto-deploy) passes `TRUST_PROXY` into the container.
+- Serve and Caddy share the VM's `TRUST_PROXY`, so both paths get correct client addresses and `Secure` cookies.
+- Verify: sign in with a wrong password through the public name; the lockout then counts that client only, and a second device on another network isn't affected. The `Set-Cookie` of a successful login must end in `; Secure`.
+- Anything else on the NUC host that can reach `127.0.0.1:8787` also appears as `10.0.2.2` and could therefore set `X-Forwarded-For`. That is acceptable only because the host is single-user; don't run untrusted software there.
 
 ## Troubleshooting
 

@@ -3,6 +3,16 @@ import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '../..');
 
+/**
+ * TRUST_PROXY: comma-separated addresses or CIDR ranges of the reverse proxies whose X-Forwarded-* headers are
+ * believed (e.g. `10.0.2.2,172.16.0.0/12`). Empty means no proxy is trusted. Only addresses are meant here:
+ * `true` is refused by Fastify at startup, so a typo can't trust every sender. Never use a broad range such as 0.0.0.0/0.
+ */
+export function parseTrustProxy(raw: string | undefined): string[] | false {
+  const list = (raw ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  return list.length ? list : false;
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 8787),
   host: process.env.HOST ?? '0.0.0.0',
@@ -10,6 +20,8 @@ export const config = {
   webDist: path.resolve(process.env.WEB_DIST ?? path.join(root, 'web/dist')),
   /** When set, the app requires this password (cookie session) for all API and stream routes. */
   appPassword: process.env.APP_PASSWORD ?? '',
+  /** Proxies trusted for X-Forwarded-For/-Proto/-Host (see parseTrustProxy). Off by default. */
+  trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   ffmpegPath: process.env.FFMPEG_PATH ?? 'ffmpeg',
   /** Downloads never use the last this-many GB of the data disk (default 5). */
   /** whisper.cpp for live captions (installed in the Docker image). */
