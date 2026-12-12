@@ -1880,9 +1880,8 @@ a.btn.small {
   text-align: right;
 }
 
-/* ---------- Player: Skip intro and Up next ---------- */
+/* ---------- Player: Up next ---------- */
 
-.skip-intro,
 .up-next {
   position: absolute;
   right: calc(16px + var(--safe-r));

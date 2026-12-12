@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { PlayResult } from '../types';
+import { airplayToTv } from './CastButtons';
 
 interface Props {
   source: PlayResult | null;
@@ -207,8 +208,11 @@ export function VideoPlayer({ source, videoRef, live, onTime, onEnded, onRetry, 
         playsInline
         controls={Boolean(source)}
         preload="auto"
-        // AirPlay allowed; Safari switches to picture in picture when you leave the app while it plays.
-        {...{ 'x-webkit-airplay': 'allow', autopictureinpicture: 'true' }}
+        // AirPlay of the video itself only when this device allows it (Settings): otherwise iOS keeps the video
+        // on the phone, so Screen Mirroring shows it (see airplayToTv). Safari switches to picture in picture when
+        // you leave the app while it plays.
+        {...(airplayToTv() ? { 'x-webkit-airplay': 'allow' } : { 'x-webkit-airplay': 'deny', disableremoteplayback: '' })}
+        {...{ autopictureinpicture: 'true' }}
       />
       {loading && !error && <div className="video-spinner" aria-label="Loading" />}
       {error && (

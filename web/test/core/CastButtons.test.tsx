@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useRef } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
-import { CastButtons } from '../../src/components/CastButtons';
+import { AIRPLAY_KEY, CastButtons } from '../../src/components/CastButtons';
 
 function Harness({ setup }: { setup?: (v: HTMLVideoElement) => void }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -23,6 +23,7 @@ const setDoc = (props: Record<string, unknown>) => {
 };
 
 afterEach(() => {
+  localStorage.clear();
   for (const k of ['pictureInPictureEnabled', 'pictureInPictureElement', 'exitPictureInPicture']) delete (document as any)[k];
 });
 
@@ -40,11 +41,17 @@ test('without a video element nothing happens', () => {
   expect(screen.queryByRole('button')).toBeNull();
 });
 
-test('AirPlay shows wherever Safari has the picker, and opens it', () => {
+test('AirPlay shows wherever Safari has the picker, and opens it, when this device sends video to the TV', () => {
   const picker = vi.fn();
+  localStorage.setItem(AIRPLAY_KEY, '1');
   render(<Harness setup={(v) => Object.assign(v, { webkitShowPlaybackTargetPicker: picker })} />);
   fireEvent.click(screen.getByLabelText('AirPlay'));
   expect(picker).toHaveBeenCalled();
+});
+
+test('AirPlay hidden by default: Screen Mirroring shows the video instead (most TVs cannot reach the server)', () => {
+  render(<Harness setup={(v) => Object.assign(v, { webkitShowPlaybackTargetPicker: vi.fn() })} />);
+  expect(screen.queryByLabelText('AirPlay')).toBeNull();
 });
 
 test('Safari picture in picture toggles the presentation mode', () => {

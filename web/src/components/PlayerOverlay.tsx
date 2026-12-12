@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, parseJson } from '../api';
+import { api } from '../api';
 import { CAPTIONS_KEY, useCaptionsAvailable, useLiveCaptions } from '../captions';
 import { offline } from '../offline';
 import { usePortal } from '../state';
@@ -48,15 +48,6 @@ const FILL_KEY = 'lumen.fill';
 const UP_NEXT_BEFORE_S = 30;
 const UP_NEXT_COUNTDOWN_S = 5;
 
-/** Where a show's intro was skipped: Skip intro is offered between `from` and `to` in its other episodes. */
-interface Intro {
-  from: number;
-  to: number;
-}
-const introKey = (req: PlayRequest) => (req.kind === 'episode' ? `lumen.intro.${String((req as { seriesId?: unknown }).seriesId)}` : null);
-function loadIntro(key: string | null): Intro | null {
-  return key ? parseJson<Intro | null>(localStorage.getItem(key), null) : null;
-}
 const IDLE_MS = 3000;
 /** A stream that breaks off while playing restarts by itself at most once in this time. */
 const LOST_RETRY_MS = 60_000;
@@ -185,17 +176,6 @@ function PlayerOverlay({ opts, onClose }: { opts: OpenPlayer; onClose: () => voi
   const [tracksOpen, setTracksOpen] = useState(false);
   const hasTracks = tracks.audio.length > 1 || tracks.subtitles.length > 0;
 
-  // Skip intro: learnt per show from a forward skip early in an episode.
-  const iKey = introKey(opts.req);
-  const [intro, setIntro] = useState(() => loadIntro(iKey));
-  const [inIntro, setInIntro] = useState(false);
-  const skipping = useRef(false);
-  const skipIntro = () => {
-    skipping.current = true;
-    videoRef.current!.currentTime = Math.max(0, intro!.to - source!.offset);
-    setInIntro(false);
-  };
-
   const save = useCallback(() => {
     const h = opts.history;
     const portalId = h?.portalId ?? pid;
@@ -274,15 +254,6 @@ function PlayerOverlay({ opts, onClose }: { opts: OpenPlayer; onClose: () => voi
 
   const onTime = (position: number, duration: number) => {
     captions.onTime(videoRef.current!.currentTime);
-    const prev = pos.current.position;
-    // A jump of 20 s+ forward from inside the first 5 minutes (not the initial resume seek): an intro skip.
-    if (iKey && !skipping.current && prev >= 1 && prev < 300 && position - prev > 20 && position < 600) {
-      const learnt = { from: Math.max(0, Math.floor(prev) - 10), to: Math.round(position) };
-      localStorage.setItem(iKey, JSON.stringify(learnt));
-      setIntro(learnt);
-    }
-    skipping.current = false;
-    setInIntro(Boolean(intro && position >= intro.from && position < intro.to - 3));
     if (next && upNext === 'hidden' && duration > 120 && duration - position <= UP_NEXT_BEFORE_S) setUpNext('shown');
     pos.current.position = position;
     pos.current.duration = duration;
@@ -385,11 +356,6 @@ function PlayerOverlay({ opts, onClose }: { opts: OpenPlayer; onClose: () => voi
                 </section>
               )}
             </div>
-          )}
-          {inIntro && (
-            <button className="btn skip-intro" onClick={skipIntro}>
-              Skip intro
-            </button>
           )}
           {next && upNext === 'shown' && (
             <div className="up-next" role="status">

@@ -44,7 +44,8 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
 4. Keep `docs/API.md` in sync whenever a route or its payload changes.
 5. Use **AGENTS.md** for agent handover. Don't create CLAUDE.md or other agent-specific copies.
 6. Add user-visible changes to **CHANGELOG.md** (under a new version or `Unreleased`), and security-relevant ones to its Security section and `SECURITY.md`.
-7. The repository is **public**: never commit `.env`, `data/`, real portal URLs, MACs, serials, passwords, tailnet names or IP addresses. Tests use example values (`00:1A:79:…`, `127.0.0.1`).
+7. **Branches:** start feature branches from `develop` and merge them back into `develop`. `master` only receives merges from `develop`, one per release. When releasing, move CHANGELOG.md's `Unreleased` section under a new version heading.
+8. The repository is **public**: never commit `.env`, `data/`, real portal URLs, MACs, serials, passwords, tailnet names or IP addresses. Tests use example values (`00:1A:79:…`, `127.0.0.1`).
 
 ## Where things live
 
@@ -106,7 +107,7 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
 - `vod_items` PK includes `category_id`: the same movie can appear in several categories, and `__search` rows hold portal search hits. Look items up by `(portal_id, kind, id) LIMIT 1`.
 - **V8 coverage quirks:** avoid `cond ? await a() : await b()` and a bare `if` right after an `await`. Both produce phantom, uncoverable branches. See docs/TESTING.md.
 - **Auth exceptions for AirPlay** (auth.ts): `/stream/*` needs no cookie (session ids are random and short-lived; creating one needs the cookie), and `/api/downloads/:id/file` accepts a signed `exp`/`sig` link (`signedFileUrl`, 12 h). The player gets the file URL from `GET /api/downloads/:id/link` and falls back to the plain URL. Don't add other cookie-free routes without the same care.
-- AirPlay/PiP buttons: `components/CastButtons.tsx` (Safari's `webkitShowPlaybackTargetPicker`, `webkitSetPresentationMode`, or the standard PiP API), in PlayerOverlay's header and LivePage's controls. The `<video>` has `x-webkit-airplay="allow"` and `autopictureinpicture`.
+- AirPlay/PiP buttons: `components/CastButtons.tsx` (Safari's `webkitShowPlaybackTargetPicker`, `webkitSetPresentationMode`, or the standard PiP API), in PlayerOverlay's header and LivePage's controls. The `<video>` has `autopictureinpicture`, and `x-webkit-airplay="deny"` + `disableremoteplayback` unless this device's setting `lumen.airplay` (localStorage, Settings → AirPlay video to the TV, `airplayToTv()`) is on; only then the AirPlay button shows. Reason: with AirPlay allowed, iOS sends the video itself (its URL) to the TV even during **Screen Mirroring**, and the TV must load it from the server; the user's server is tailnet-only and their TVs are smart TVs (no Tailscale), so mirroring showed "This stream could not be decoded on this device". Denied, the video stays on the phone and mirroring shows it.
 - **Security (see SECURITY.md):**
   - The auth hook must decide on `req.routeOptions.url` (the matched route), never the raw `req.url`: the router decodes percent-escapes, and `/%61pi/portals` used to reach the API without a login. Add a test with an encoded path for any new exception.
   - Wrong passwords: 10 per 15 min per address (`loginLimits`); tests call `resetLoginLimits()`.
@@ -128,7 +129,7 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
   - Follows: a follow's episodes are shaped by `episodeDownload()`; keep it identical to VodPage `episodeItem` (same itemId/request/data), or the app won't recognise auto-downloaded episodes.
   - Download season (VodPage `Episodes`): `downloads.addMany` posts the season's missing/failed episodes one by one and stops at the first error (e.g. 507).
   - Freeing space: `server/src/cleanup.ts` deletes `ready` downloads whose history row (same portal_id, kind, item_id) is watched (position/duration ≥ 0.95, duration > 0) with `watched_at` older than the `autoDeleteWatchedDays` setting (0/1/3/7/30, 0 = off). `initCleanup()` runs it 30 s after start, then hourly (`cleanupTiming`); wired in index.ts. `deleteAfterSaveOffline` is done by the app: `useDownloads().saveOffline` deletes the server download only when `offline.save` returns true (a failed/cancelled save returns false). Both settings are also in `GET /api/downloads` for the Downloads page hint.
-- **Up next / Skip intro** (PlayerOverlay): `OpenPlayer.next` is a lazy builder for the following item (VodPage `openEpisode` across seasons; DownloadsPage `openFor` over the show's playable rows). Card at 30 s before the end (videos > 2 min), 5 s countdown on `ended`. Intro spots are learnt per series in localStorage `lumen.intro.<seriesId>` from a 20 s+ forward jump starting in the first 5 min (not from 0, so the resume seek doesn't count) and landing before 10 min.
+- **Up next** (PlayerOverlay): `OpenPlayer.next` is a lazy builder for the following item (VodPage `openEpisode` across seasons; DownloadsPage `openFor` over the show's playable rows). Card at 30 s before the end (videos > 2 min), 5 s countdown on `ended`. Skip intro was removed in Unreleased (it didn't work); don't bring it back without a reliable intro source.
 - **Play from the beginning** (PlayerOverlay header, movies/episodes): seeks to 0, or re-requests the play with `start: 0` when `source.offset > 0` (a remux can't seek before its start). Its label differs from VodPage's "Start over" on purpose.
 - **Player layout:** `PlayerOverlay` has Fill (`object-fit: cover`, landscape only, remembered in `lumen.fill`) and an `idle` class after 3 s without touches; in phone landscape the header floats over the video and fades when idle.
 - Downloads page: episodes grouped by `portalId:seriesId` (first part of `itemId`). The File link uses `target="_blank"` so the Home Screen app gets a Done button.
@@ -155,8 +156,8 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
   - PWA install, Docker
   - History page, downloads (server queue + Save offline on the device + offline app shell)
   - v0.2.0 (see CHANGELOG.md): download hours, follows, freeing space, recording, captions, audio/subtitles, Up next / Skip intro, AirPlay/PiP, security review fixes
-  - Up next / Skip intro, AirPlay + picture-in-picture, followed shows, download hours, server-space cleanup, live captions (CC), audio/subtitle choice + preferred audio language, live TV recording
-- Tests: 756 (server 403, web 353). Both packages are at 100% coverage, enforced in CI.
+  - Up next (Skip intro since removed), AirPlay + picture-in-picture, followed shows, download hours, server-space cleanup, live captions (CC), audio/subtitle choice + preferred audio language, live TV recording
+- Tests: 757 (server 403, web 354). Both packages are at 100% coverage, enforced in CI.
 - Downloads verified: real ffmpeg in Docker (HLS H.264 + AC-3 → MP4 H.264 + stereo AAC, faststart, provider headers passed, with and without Content-Length) and briefly against the real portal (resolved a has_files series episode and saved it at a steady rate before it was cancelled). Save offline / offline playback is covered by unit tests with a fake OPFS but **not yet tried on a real iPhone**.
 - Verified: full API flow against the mock portal, and a real ffmpeg remux (H.264 + AC3 → HLS with AAC) inside the Docker image. Verified against the user's real portal: auto-detected MAG270, synced 122 groups, 12,262 channels and 125 VOD categories, and played a live channel (720p H.264/AAC HLS, natively playable on iPhone). Still open with that portal: only 10 EPG rows and 0 series categories synced. Not yet investigated.
 - Known minor items, not bugs today:
