@@ -32,7 +32,7 @@ cd ~/lumen-tv && docker compose exec -u node lumen node --disable-warning=Experi
 
 It prints `Authenticator removed. The next login sets up a new one.` (or `No authenticator was set up.`). Then sign in and scan the new QR code straight away.
 
-Updating: `git pull && docker compose up -d --build`. The schema is created with `CREATE TABLE IF NOT EXISTS`. If you add columns later, add a migration in `server/src/db.ts`, using `PRAGMA user_version`.
+Updating: `git pull && docker compose up -d --build`. The schema is created with `CREATE TABLE IF NOT EXISTS`; later changes are migrations in `server/src/db.ts` (`MIGRATIONS`, run once each, tracked by `PRAGMA user_version`). Migration 1 adds and backfills the search columns (migration 2 rebuilds the keys) (about 0.3 s per 100,000 rows).
 
 ## NUC VirtualBox VM (Terraform)
 

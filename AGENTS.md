@@ -53,7 +53,8 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
 - DB schema and query helpers: `server/src/db.ts`.
   - `sql.get/all/run(query, params)`. Params can be positional arrays or `{name}` objects for `:name` placeholders; node:sqlite rejects unknown named keys, so pass exactly the keys you use.
   - `tx(fn)` runs `fn` in a transaction.
-  - Schema changes: add a migration keyed on `PRAGMA user_version`. The current schema only uses `CREATE IF NOT EXISTS`.
+  - Schema changes: append a function to `MIGRATIONS` in db.ts (keyed on `PRAGMA user_version`, each runs once in a transaction). Migration 1 added `search` to `channels` and `vod_items`. The base schema uses `CREATE IF NOT EXISTS`.
+- Search: `server/src/searchText.ts` (`normalize`, `parseQuery`, typo helpers), `search.ts` (`searchPage`/`searchHits`: SQL ranking, paging, typo fallback; used by global and in-category search), route in `routes/library.ts`. **Every insert into `channels`/`vod_items` must set `search = searchKey(name)`** (sync does; tests that insert raw rows and want them searchable must too). Details in docs/ARCHITECTURE.md.
 - Followed shows: `server/src/follows.ts` (+ `routes/follows.ts`); season loading shared with the API route: `server/src/seasons.ts`. Web: `web/src/follows.ts`, the toggle in VodPage `Episodes`, the list in DownloadsPage `Following`.
 - Downloads: `server/src/downloads.ts` (queue, ffmpeg → MP4, startup recovery) and `routes/downloads.ts` (API + Range file serving). Link resolution shared with playback: `server/src/resolve.ts`.
 - Recordings: `server/src/recordings.ts` (schedule, record in MPEG-TS pieces, join to MP4); they are rows of `downloads`. Web: Record in GuidePage `RecordButton`, rows in DownloadsPage.
@@ -163,7 +164,7 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
   - History page, downloads (server queue + Save offline on the device + offline app shell)
   - v0.2.0 (see CHANGELOG.md): download hours, follows, freeing space, recording, captions, audio/subtitles, Up next / Skip intro, AirPlay/PiP, security review fixes
   - Up next (Skip intro since removed), AirPlay + picture-in-picture, followed shows, download hours, server-space cleanup, live captions (CC), audio/subtitle choice + preferred audio language, live TV recording
-- Tests: 794 (server 432, web 362). Both packages are at 100% coverage, enforced in CI.
+- Tests: 833 (server 471, web 362). Both packages are at 100% coverage, enforced in CI.
 - Downloads verified: real ffmpeg in Docker (HLS H.264 + AC-3 → MP4 H.264 + stereo AAC, faststart, provider headers passed, with and without Content-Length) and briefly against the real portal (resolved a has_files series episode and saved it at a steady rate before it was cancelled). Save offline / offline playback is covered by unit tests with a fake OPFS but **not yet tried on a real iPhone**.
 - Verified: full API flow against the mock portal, and a real ffmpeg remux (H.264 + AC3 → HLS with AAC) inside the Docker image. Verified against the user's real portal: auto-detected MAG270, synced 122 groups, 12,262 channels and 125 VOD categories, and played a live channel (720p H.264/AAC HLS, natively playable on iPhone). Still open with that portal: only 10 EPG rows and 0 series categories synced. Not yet investigated.
 - Known minor items, not bugs today:

@@ -44,10 +44,10 @@ TOTP: RFC 6238, SHA1, 6 digits, 30 s steps, ±1 step accepted, each step usable 
 | GET | `/api/p/:pid/live/channels/:cid/epg` | | upcoming programs (falls back to portal short EPG) |
 | GET | `/api/p/:pid/epg` | `from`, `to` (epoch s), `channels` (comma ids, max 200) | `{[channelId]: Program[]}` |
 | GET | `/api/p/:pid/:kind/categories` | kind = `vod` \| `series` | `[{id, title, hidden, censored, count, synced_at}]` |
-| GET | `/api/p/:pid/:kind/items` | `category`, `q`, `offset`, `limit` (≤200) — or just `q` for portal search | `{items, total, complete}` |
+| GET | `/api/p/:pid/:kind/items` | `category`, `q`, `offset`, `limit` (≤200) — or just `q` for portal search. With both `category` and `q`, only that category's items that match like the global search (any word order, prefixes, typo tolerance), best match first, `total` = all matches (not the category count) | `{items, total, complete}` |
 | GET | `/api/p/:pid/:kind/items/:id` | | item detail (no `cmd`) |
 | GET | `/api/p/:pid/:kind/items/:id/seasons` | | `[{id, name, episodes: [{num, name, cmd}]}]` |
-| GET | `/api/p/:pid/search` | `q` (≥2 chars) | `{live, vod, series}` |
+| GET | `/api/p/:pid/search` | `q` (≥2 chars). Words in any order, word prefixes, accent/punctuation/case-insensitive, one typo tolerated in long words; best matches first (see ARCHITECTURE.md, Search) | `{live, vod, series}` (at most 60 each) |
 | GET | `/api/img` | `u` (http/https image URL) | proxied image (for http logos on https pages). Only hosts of the portals and of stored logos/posters: others → 403. |
 
 ## User data
