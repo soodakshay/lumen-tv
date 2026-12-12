@@ -1,3 +1,24 @@
+/** GET /api/auth. */
+export interface AuthStatus {
+  /** APP_PASSWORD is set. */
+  required: boolean;
+  /** This browser is signed in (always true when not required). */
+  ok: boolean;
+  /** After the right password: which second step this browser is on ('enroll' = no authenticator set up yet). */
+  pending?: 'enroll' | 'totp' | null;
+}
+
+/** GET /api/auth/enroll: the authenticator secret to add, shown only until a code confirms it. */
+export interface TotpEnrollment {
+  /** Base32 secret. */
+  secret: string;
+  /** The secret in groups of four, for reading. */
+  grouped: string;
+  otpauthUrl: string;
+  /** QR code of otpauthUrl as an SVG data URL. */
+  qr: string;
+}
+
 export interface SyncState {
   running: boolean;
   stage: string;

@@ -75,7 +75,7 @@ Never forward port 8787 on your router. If you must expose Lumen publicly, see [
 ## 5. Install the app on the iPhone
 
 1. Open the address from step 4 (or `http://<server-ip>:8787`) in **Safari**.
-2. Sign in with your `APP_PASSWORD`.
+2. Sign in with your `APP_PASSWORD`. The first time, Lumen then shows a QR code and a backup key for two-factor login: tap **Add to an authenticator app** (or copy the key into Apple Passwords / your authenticator), save the backup key somewhere safe, and enter the 6-digit code. Later logins ask for the password and a current code. Lost the phone? See [DEPLOYMENT.md](DEPLOYMENT.md#resetting-two-factor-login-lost-phone).
 3. Tap **Share → Add to Home Screen**. Open Lumen from the Home Screen from now on: it runs full screen and keeps working offline for saved videos.
 
 ## 6. Add your portal

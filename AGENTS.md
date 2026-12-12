@@ -62,7 +62,7 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
 - Audio tracks: `server/src/tracks.ts` (ffmpeg stream listing, languages); web `web/src/tracks.ts` (`useTracks`, the player's Audio & subtitles menu).
 - Freeing server space: `server/src/cleanup.ts`.
 - NUC auto-deploy: `terraform/scripts/autodeploy.sh` (cron, every 5 min). It deploys `develop` after CI passes and only auto-applies plans that update `shell_script.service[...]`. A file that exists only on the NUC must be added to its rsync excludes, or `--delete` removes it.
-- Auth, signed links, login limits: `server/src/auth.ts`. Security headers: `app.ts`. Image proxy allowlist: `routes/library.ts` (`/api/img`).
+- Auth, two-factor login, signed links, login limits: `server/src/auth.ts`; TOTP math (RFC 6238, base32, otpauth URI): `server/src/totp.ts`; web screens: `web/src/components/Login.tsx`. Security headers: `app.ts`. Image proxy allowlist: `routes/library.ts` (`/api/img`).
 - Sync logic and scheduler: `server/src/sync.ts`. Streaming/session logic: `server/src/stream.ts`. Routes: `server/src/routes/*.ts`. App assembly: `server/src/app.ts`.
 - Web:
   - pages in `web/src/pages/`
@@ -111,7 +111,11 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
 - AirPlay/PiP buttons: `components/CastButtons.tsx` (Safari's `webkitShowPlaybackTargetPicker`, `webkitSetPresentationMode`, or the standard PiP API), in PlayerOverlay's header and LivePage's controls. The `<video>` has `autopictureinpicture`, and `x-webkit-airplay="deny"` + `disableremoteplayback` unless this device's setting `lumen.airplay` (localStorage, Settings → AirPlay video to the TV, `airplayToTv()`) is on; only then the AirPlay button shows. Reason: with AirPlay allowed, iOS sends the video itself (its URL) to the TV even during **Screen Mirroring**, and the TV must load it from the server; the user's server is tailnet-only and their TVs are smart TVs (no Tailscale), so mirroring showed "This stream could not be decoded on this device". Denied, the video stays on the phone and mirroring shows it.
 - **Security (see SECURITY.md):**
   - The auth hook must decide on `req.routeOptions.url` (the matched route), never the raw `req.url`: the router decodes percent-escapes, and `/%61pi/portals` used to reach the API without a login. Add a test with an encoded path for any new exception.
-  - Wrong passwords: 10 per 15 min per address (`loginLimits`); tests call `resetLoginLimits()`.
+  - Wrong passwords **and wrong codes** together: 10 per 15 min per address (`loginLimits`); only a full login (password + code) clears the count, never the password alone. Tests call `resetLoginLimits()` (also clears pending logins) and `resetTotp()`.
+  - **Two-factor login** (auth.ts): `POST /api/auth/login` only sets `lumen_pending` (random token in the in-memory `pending` map, 5 min, `Path=/api/auth`, 5 wrong codes); `POST /api/auth/totp` turns it into the `lumen_auth` session. First login: `GET /api/auth/enroll` creates the secret once (`totp` table, `enrolled = 0`) and returns the same one until a code confirms it; 409 afterwards (never show it again). Replay: `useCode()` updates `last_step` with `WHERE last_step < step` in one statement. The secret lives in table `totp`, **not** `settings` (`/api/status` returns all settings).
+  - Session cookies and file-link signatures are keyed on `authKey()` = HMAC(password, enrolled secret): no key before enrollment, so nothing but the login routes works then, and `resetTotp()` signs everyone out. Never go back to keying them on the password alone (it made 2FA bypassable).
+  - Lost phone: `node src/index.ts --reset-totp` (`npm run reset-totp`; the handling is in index.ts, the logic is `resetTotp()`). No env var on purpose: one left set would reset on every restart.
+  - Without `APP_PASSWORD` there is no login and no 2FA.
   - `/api/img` only fetches origins of portals and stored logos/posters (`imageOriginsCache`, reloaded at most every 30 s on a miss, 10 min TTL). Keep it from becoming an open proxy.
   - Errors that reach the browser go through `ffmpegError()` (strips URLs with tokens), including stream and caption errors.
   - The image runs as `node` via `docker-entrypoint.sh` (su-exec after fixing `/data` ownership). Anything written at runtime must live in `/data` or the temp dir.
@@ -153,12 +157,12 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
   - guide with catch-up
   - movies/series with resume
   - search, favorites, recents
-  - group hiding and password gate
+  - group hiding and login (password + TOTP two-factor, Unreleased)
   - PWA install, Docker
   - History page, downloads (server queue + Save offline on the device + offline app shell)
   - v0.2.0 (see CHANGELOG.md): download hours, follows, freeing space, recording, captions, audio/subtitles, Up next / Skip intro, AirPlay/PiP, security review fixes
   - Up next (Skip intro since removed), AirPlay + picture-in-picture, followed shows, download hours, server-space cleanup, live captions (CC), audio/subtitle choice + preferred audio language, live TV recording
-- Tests: 757 (server 403, web 354). Both packages are at 100% coverage, enforced in CI.
+- Tests: 794 (server 432, web 362). Both packages are at 100% coverage, enforced in CI.
 - Downloads verified: real ffmpeg in Docker (HLS H.264 + AC-3 → MP4 H.264 + stereo AAC, faststart, provider headers passed, with and without Content-Length) and briefly against the real portal (resolved a has_files series episode and saved it at a steady rate before it was cancelled). Save offline / offline playback is covered by unit tests with a fake OPFS but **not yet tried on a real iPhone**.
 - Verified: full API flow against the mock portal, and a real ffmpeg remux (H.264 + AC3 → HLS with AAC) inside the Docker image. Verified against the user's real portal: auto-detected MAG270, synced 122 groups, 12,262 channels and 125 VOD categories, and played a live channel (720p H.264/AAC HLS, natively playable on iPhone). Still open with that portal: only 10 EPG rows and 0 series categories synced. Not yet investigated.
 - Known minor items, not bugs today:

@@ -29,7 +29,8 @@ server/src/
   stream.ts         play sessions: HLS proxy, byte-range proxy, ffmpeg remux, TS passthrough
   captions.ts       live captions: ffmpeg → 16 kHz PCM → 10 s WAV chunks → whisper-cli → cues (one job at a time)
   tsfix.ts          repairs MPEG-TS segments whose video decode times lag (their audio is segments later)
-  auth.ts           optional APP_PASSWORD cookie gate (+ signed download links; /stream/<sid> open by session id)
+  auth.ts           optional login: APP_PASSWORD, then a TOTP code (pending cookie, enrollment, replay/lockout); signed download links; /stream/<sid> open by session id
+  totp.ts           RFC 6238 TOTP + base32 + otpauth URI (node:crypto only)
   routes/
     portals.ts      portals CRUD, test connection, sync triggers, status, settings
     library.ts      live categories/channels, EPG, VOD/series categories/items/seasons, search, image proxy
@@ -37,7 +38,7 @@ server/src/
     play.ts         POST play → resolve stream URL → create session; GET /stream/:sid/:file
 web/src/
   main.tsx, App.tsx state.tsx (active portal), api.ts (fetch wrapper), hooks.ts, types.ts, styles.css
-  components/       VideoPlayer, PlayerOverlay (fullscreen player context), ChannelList, ui (Sheet, Logo, GroupList…), Icons
+  components/       VideoPlayer, PlayerOverlay (fullscreen player context), ChannelList, Login (password, authenticator code and setup screens), ui (Sheet, Logo, GroupList…), Icons
   pages/            LivePage, GuidePage, VodPage (+VodDetail, Episodes), SearchPage, SettingsPage, PortalForm
 ```
 
@@ -55,6 +56,7 @@ web/src/
 | `settings` | `key` | JSON values (`epgHours`, `downloadConcurrency`). |
 | `downloads` | `id` | One per (portal, kind, item). `request` = the play body used to resolve the link; `data` = history data from the client; `status` queued \| downloading \| ready \| failed with `progress`, `bytes`, `duration`, `error`. File: `DATA_DIR/downloads/<id>.mp4` (`.part.mp4` while running). |
 | `follows` | `(portal_id, kind, series_id)` | Followed shows; `known` = JSON array of episode item ids seen (new ones get queued). |
+| `totp` | `id` (always 1) | Two-factor login: base32 `secret`, `enrolled` (0 until the first valid code), `last_step` (newest time step used; replay protection). Deleted by `--reset-totp`. Not in `settings`, because `/api/status` returns all settings. |
 
 Deleting a portal cascades to all its rows.
 

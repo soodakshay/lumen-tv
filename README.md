@@ -30,7 +30,7 @@ The browser never talks to the IPTV provider directly. A small Node server logs 
   - Phones: bottom tab bar.
   - Phones in landscape: slim side navigation, with channels on the left and the player on the right.
   - Tablets and desktops: side rail.
-- Optional password protection.
+- Optional login: a password plus a code from an authenticator app (two-factor).
 
 ### Why ffmpeg?
 
@@ -84,7 +84,7 @@ Your portals, favorites and history are kept in `./data`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `APP_PASSWORD` | _(empty)_ | If set, the app asks for this password. |
+| `APP_PASSWORD` | _(empty)_ | If set, the app asks for this password and then a code from an authenticator app (set up at the first login). Unset: no login at all, and no two-factor step. |
 | `TZ` | system / `UTC` in Docker | Server timezone. It is also the default portal timezone. |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | Bind address |
@@ -106,6 +106,23 @@ With Docker Compose, put `APP_PASSWORD` and `TZ` in `.env`. Never commit `.env` 
 1. Open `http://<host>:8787` in **Safari** on the iPhone. `<host>` is the server's LAN IP or hostname.
 2. Tap Share → **Add to Home Screen**. Lumen then opens full screen, like an app.
 3. If you set `APP_PASSWORD`, sign in once. The session is kept in a cookie.
+
+### Two-factor login
+
+With `APP_PASSWORD` set, the password is followed by a 6-digit code from an authenticator app (Apple Passwords, Google Authenticator, 1Password, …).
+
+- **First login:** after the password, Lumen shows a QR code and a backup key. Scan the code, or on the iPhone itself tap **Add to an authenticator app** (or copy the backup key into the app), then enter the code the app shows. Save the backup key somewhere safe: once the code is confirmed, Lumen never shows it again.
+- **Later logins:** password, then the current code. iPhone can fill the code in from Passwords.
+- Logins wait 15 minutes after 10 wrong passwords or codes from one address. Each code works once.
+- Without `APP_PASSWORD` there is no login and no second step.
+
+**Lost phone?** Reset the authenticator on the server. This signs every device out; the next login sets up a new one, so sign in right away:
+
+```bash
+npm run reset-totp                                    # from the repo
+docker compose exec -u node lumen node --disable-warning=ExperimentalWarning server/src/index.ts --reset-totp   # Docker
+```
+
 
 ### 2. Add a portal
 
@@ -153,7 +170,7 @@ Keyboard shortcuts on Live TV (desktop or iPad with a keyboard):
 
 The safest way to watch away from home is a private VPN such as [Tailscale](https://tailscale.com) or WireGuard. Install it on the server and on the iPhone, then open `http://<server-vpn-name>:8787`. The app stays off the public internet.
 
-Do **not** expose port 8787 to the internet without `APP_PASSWORD`. If you must expose it, also put an HTTPS reverse proxy in front (Caddy, Traefik or nginx). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+Do **not** expose port 8787 to the internet without `APP_PASSWORD` (which also turns on the two-factor login). If you must expose it, also put an HTTPS reverse proxy in front (Caddy, Traefik or nginx). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Troubleshooting
 
