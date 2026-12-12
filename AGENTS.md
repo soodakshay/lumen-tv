@@ -44,7 +44,7 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
 4. Keep `docs/API.md` in sync whenever a route or its payload changes.
 5. Use **AGENTS.md** for agent handover. Don't create CLAUDE.md or other agent-specific copies.
 6. Add user-visible changes to **CHANGELOG.md** (under a new version or `Unreleased`), and security-relevant ones to its Security section and `SECURITY.md`.
-7. **Branches:** start feature branches from `develop` and merge them back into `develop`. `master` only receives merges from `develop`, one per release. When releasing, move CHANGELOG.md's `Unreleased` section under a new version heading.
+7. **Branches:** start feature branches from `develop` and merge them back into `develop`. `master` only receives merges from release branches, one per release. Each release: (1) happens on a `release/vX.Y.Z` branch from `develop`; (2) moves CHANGELOG.md's `Unreleased` section into a dated version section; (3) merges into `master` via a PR; (4) gets an annotated tag `vX.Y.Z` on `master` and a GitHub Release whose notes are that changelog section; (5) is merged back into `develop`.
 8. The repository is **public**: never commit `.env`, `data/`, real portal URLs, MACs, serials, passwords, tailnet names or IP addresses. Tests use example values (`00:1A:79:…`, `127.0.0.1`).
 
 ## Where things live
@@ -160,10 +160,11 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
   - guide with catch-up
   - movies/series with resume
   - search, favorites, recents
-  - group hiding and login (password + TOTP two-factor, Unreleased)
+  - group hiding and login (password + TOTP two-factor, v0.3.0)
   - PWA install, Docker
   - History page, downloads (server queue + Save offline on the device + offline app shell)
   - v0.2.0 (see CHANGELOG.md): download hours, follows, freeing space, recording, captions, audio/subtitles, Up next / Skip intro, AirPlay/PiP, security review fixes
+  - v0.3.0 (see CHANGELOG.md): two-factor login, smarter search, TRUST_PROXY, ntfy sign-in alerts, auto-deploy, playback and caption fixes, Skip intro removed
   - Up next (Skip intro since removed), AirPlay + picture-in-picture, followed shows, download hours, server-space cleanup, live captions (CC), audio/subtitle choice + preferred audio language, live TV recording
 - Tests: 853 (server 491, web 362). Both packages are at 100% coverage, enforced in CI.
 - Downloads verified: real ffmpeg in Docker (HLS H.264 + AC-3 → MP4 H.264 + stereo AAC, faststart, provider headers passed, with and without Content-Length) and briefly against the real portal (resolved a has_files series episode and saved it at a steady rate before it was cancelled). Save offline / offline playback is covered by unit tests with a fake OPFS but **not yet tried on a real iPhone**.
