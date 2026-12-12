@@ -9,11 +9,17 @@ All notable changes to Lumen TV. The format follows [Keep a Changelog](https://k
 - **Two-factor login.** With `APP_PASSWORD` set, the password is now followed by a 6-digit code from an authenticator app (Apple Passwords, Google Authenticator, 1Password…). The first login shows a QR code, an **Add to an authenticator app** link for the iPhone itself, and the backup key (with Copy) until a code confirms it. The code field fills in from iPhone's Passwords. Lost phone: `npm run reset-totp` (or the Docker command in the README) resets it. Without `APP_PASSWORD` nothing changes: no login, no second step.
 - **Play from the beginning** button in the player for movies and episodes (episodes used to always resume). A stream converted on the server from a later point is requested again from the start.
 
+### Added (proxy)
+
+- **`TRUST_PROXY` setting** for running behind a reverse proxy (default: none). It lists the proxies whose `X-Forwarded-For`, `-Proto` and `-Host` headers are believed, so the login lockout counts each real client address (not the proxy's), `Secure` cookies are set for HTTPS requests that came through the proxy, and the authenticator label shows the public host name. docker-compose.yml passes it through from `.env`. New docs/DEPLOYMENT.md section "Public access via reverse proxy".
+
 ### Added (deployment)
 
 - **Automatic updates on the NUC**: every commit on `develop` is deployed once CI passes. Plans that would change the VM itself are left for a manual apply. See docs/DEPLOYMENT.md.
 
 ### Security
+
+- **Forwarded headers are only believed from `TRUST_PROXY` addresses.** The `Secure` cookie flag used to follow any request's `X-Forwarded-Proto`; it now follows the protocol Fastify derives from trusted proxies only. **Behind Tailscale Serve, set `TRUST_PROXY` to keep `Secure` cookies** (see docs/DEPLOYMENT.md); without it the cookies still work, just without the flag. A client can't fake its address for the login lockout.
 
 - **Two-factor login (TOTP).** A correct password alone no longer signs in: it only grants a random, server-side, 5-minute pending login that the code step accepts. Codes: RFC 6238 (SHA1, 6 digits, 30 s, ±1 step), compared in constant time, each time step usable once. Wrong codes count toward the same lockout as wrong passwords (10 per 15 min per address), 5 wrong codes end a pending login, and only a full login clears the count.
 - **Session cookies and signed download links can no longer be made from the password alone.** They used to be an HMAC of `APP_PASSWORD`, so anyone who knew it could forge a cookie. They are now keyed on the password and the authenticator secret. **Every device has to sign in again once** after updating (password, then setting up the authenticator), and signed AirPlay links from before the update stop working.

@@ -164,8 +164,8 @@ function pendingOf(req: FastifyRequest): { token: string; exp: number; tries: nu
   return { token, ...p };
 }
 
-// Secure on HTTPS (directly, or behind a proxy such as Tailscale Serve that says so).
-const secureOf = (req: FastifyRequest) => (req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '');
+// Secure on HTTPS. `req.protocol` follows X-Forwarded-Proto only from a TRUST_PROXY address, so a client can't fake it.
+const secureOf = (req: FastifyRequest) => (req.protocol === 'https' ? '; Secure' : '');
 
 const clearCookies = (reply: FastifyReply) =>
   reply.header('set-cookie', [
