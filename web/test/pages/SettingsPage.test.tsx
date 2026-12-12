@@ -238,6 +238,21 @@ describe('SettingsPage', () => {
     expect(calls.filter((c) => c.method === 'PUT').at(-1)!.body).toEqual({ deleteAfterSaveOffline: false });
   });
 
+  test('AirPlay video to the TV: off by default, saved on this device only', async () => {
+    const { calls } = setup();
+    const sel = screen.getByRole('combobox', { name: 'AirPlay video to the TV' }) as HTMLSelectElement;
+    expect(sel.value).toBe('off');
+    expect(screen.getByText(/use Screen Mirroring from Control Center/)).toBeInTheDocument();
+    fireEvent.change(sel, { target: { value: 'on' } });
+    await waitFor(() => expect(sel.value).toBe('on'));
+    expect(localStorage.getItem('lumen.airplay')).toBe('1');
+    fireEvent.change(sel, { target: { value: 'off' } });
+    await waitFor(() => expect(sel.value).toBe('off'));
+    expect(localStorage.getItem('lumen.airplay')).toBe('0');
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false); // not a server setting
+    localStorage.clear();
+  });
+
   test('preferred audio language', async () => {
     let settings: Record<string, unknown> = {};
     const { calls } = setup({

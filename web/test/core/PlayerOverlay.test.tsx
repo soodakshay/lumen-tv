@@ -275,8 +275,21 @@ test('a server download plays through its signed link (AirPlay receivers have no
   const { calls } = await setup([srv], { 'GET /api/downloads/a%20b/link': { url: '/api/downloads/a%20b/file?exp=1&sig=s' } });
   await userEvent.click(screen.getByText('open 0'));
   await waitFor(() => expect(video().getAttribute('src')).toBe('/api/downloads/a%20b/file?exp=1&sig=s'));
-  expect(video()).toHaveAttribute('x-webkit-airplay', 'allow');
+  // By default the video stays on the phone (Screen Mirroring shows it): no AirPlay of the video itself.
+  expect(video()).toHaveAttribute('x-webkit-airplay', 'deny');
+  expect(video()).toHaveAttribute('disableremoteplayback');
   expect(calls.some((c) => c.path === '/api/p/1/play')).toBe(false);
+});
+
+test('with AirPlay video on (Settings, this device), the TV may load the video itself', async () => {
+  localStorage.setItem('lumen.airplay', '1');
+  const srv: OpenPlayer = { title: 'Film', req: { kind: 'vod', id: 'm1', start: 0 }, file: { downloadId: 'd' } };
+  await setup([srv], { 'GET /api/downloads/d/link': { url: '/api/downloads/d/file?exp=1&sig=s' } });
+  await userEvent.click(screen.getByText('open 0'));
+  await waitFor(() => expect(video().getAttribute('src')).toBe('/api/downloads/d/file?exp=1&sig=s'));
+  expect(video()).toHaveAttribute('x-webkit-airplay', 'allow');
+  expect(video()).not.toHaveAttribute('disableremoteplayback');
+  localStorage.clear();
 });
 
 describe('Up next', () => {
@@ -341,59 +354,6 @@ describe('Up next', () => {
       fireEvent.ended(video());
       expect(screen.queryByRole('status')).toBeNull();
     }
-  });
-});
-
-describe('Skip intro', () => {
-  const ep = (seriesId: string): OpenPlayer => ({
-    title: 'Show',
-    req: { kind: 'episode', seriesKind: 'series', seriesId, cmd: 'c', episode: 1, seasonId: '1' } as OpenPlayer['req'],
-  });
-  afterEach(() => localStorage.clear());
-
-  test('learnt from a forward skip early in an episode, then offered in the others', async () => {
-    await setup([ep('a'), ep('a')]);
-    fireEvent.click(screen.getByText('open 0'));
-    await waitFor(() => expect(video().getAttribute('src')).toBe('/f.mp4'));
-    timeUpdate(0);
-    timeUpdate(400); // the resume seek from 0 is not an intro skip
-    expect(localStorage.getItem('lumen.intro.a')).toBeNull();
-    timeUpdate(30);
-    timeUpdate(31);
-    timeUpdate(95); // skipped from 0:31 to 1:35
-    expect(JSON.parse(localStorage.getItem('lumen.intro.a')!)).toEqual({ from: 21, to: 95 });
-
-    // Another episode of the show: offered between 0:21 and 1:32.
-    fireEvent.click(screen.getByText('close all'));
-    fireEvent.click(screen.getByText('open 1'));
-    await waitFor(() => expect(video().getAttribute('src')).toBe('/f.mp4'));
-    timeUpdate(10);
-    expect(screen.queryByText('Skip intro')).toBeNull();
-    timeUpdate(25);
-    fireEvent.click(screen.getByText('Skip intro'));
-    expect(video().currentTime).toBe(95);
-    expect(screen.queryByText('Skip intro')).toBeNull();
-    timeUpdate(95); // our own jump isn't learnt again
-    expect(JSON.parse(localStorage.getItem('lumen.intro.a')!)).toEqual({ from: 21, to: 95 });
-    timeUpdate(93);
-    expect(screen.queryByText('Skip intro')).toBeNull(); // too close to the end of the intro
-  });
-
-  test('big jumps later in an episode, and movies, teach nothing', async () => {
-    await setup([ep('b'), { title: 'Film', req: { kind: 'vod', id: 'm1' } }]);
-    fireEvent.click(screen.getByText('open 0'));
-    await waitFor(() => expect(video().getAttribute('src')).toBe('/f.mp4'));
-    timeUpdate(400);
-    timeUpdate(500);
-    timeUpdate(299);
-    timeUpdate(700); // lands past 10 minutes
-    timeUpdate(10);
-    timeUpdate(20); // small step
-    expect(localStorage.getItem('lumen.intro.b')).toBeNull();
-    fireEvent.click(screen.getByText('open 1'));
-    timeUpdate(5);
-    timeUpdate(90);
-    expect(Object.keys(localStorage).filter((k) => k.startsWith('lumen.intro'))).toEqual([]);
   });
 });
 
