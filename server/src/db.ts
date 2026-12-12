@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { config } from './config.ts';
+import { searchKey } from './searchText.ts';
 
 fs.mkdirSync(config.dataDir, { recursive: true });
 
@@ -217,6 +218,40 @@ const downloadCols = new Set((db.prepare('PRAGMA table_info(downloads)').all() a
 for (const col of ['start_at', 'end_at']) {
   if (!downloadCols.has(col)) db.exec(`ALTER TABLE downloads ADD COLUMN ${col} INTEGER`);
 }
+
+/**
+ * Versioned migrations (PRAGMA user_version). Each runs once, in a transaction, then bumps the version.
+ *  1: `search` column on channels and vod_items (normalized title, see searchText.ts), backfilled for existing rows.
+ *  2: search keys rebuilt (apostrophes removed).
+ */
+const rebuildSearchKeys = () => {
+  db.function('lumen_search', { deterministic: true }, (name) => searchKey(String(name)));
+  for (const table of ['channels', 'vod_items']) db.exec(`UPDATE ${table} SET search = lumen_search(name)`);
+};
+const MIGRATIONS: (() => void)[] = [
+  () => {
+    for (const table of ['channels', 'vod_items']) db.exec(`ALTER TABLE ${table} ADD COLUMN search TEXT NOT NULL DEFAULT ''`);
+    rebuildSearchKeys();
+  },
+  // 2: apostrophes are removed instead of becoming spaces ("Grey's" -> "greys"): rebuild the keys.
+  rebuildSearchKeys,
+];
+
+export function migrate() {
+  const { user_version: from } = db.prepare('PRAGMA user_version').get() as { user_version: number };
+  for (let v = from; v < MIGRATIONS.length; v++) {
+    db.exec('BEGIN');
+    try {
+      MIGRATIONS[v]();
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+}
+migrate();
 
 export const sql = {
   all<T = any>(query: string, params?: Params): T[] {
