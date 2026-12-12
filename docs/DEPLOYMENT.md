@@ -39,6 +39,23 @@ Downloads are stored in `~/lumen-tv/data/downloads` inside the guest, on the sam
 
 For app updates, sync the new source and repeat plan and apply; content changes trigger a Compose rebuild in the guest. The guest keeps its application password in `~/lumen-tv/.env` and SQLite files in `~/lumen-tv/data`. Terraform uses locked local state at `~/lumen-tv/terraform/terraform.tfstate`; keep a private backup of it and of the VM disk. Terraform prevents VM destruction; guest data, SSH private keys, and Tailscale enrollment credentials are not stored in Terraform state. Shut the guest down cleanly before applying CPU, RAM, or disk growth changes. The deployment expects the VM's loopback forwarding and attached disks to match the configuration; investigate unexpected changes before applying.
 
+### Automatic updates from `develop`
+
+`terraform/scripts/autodeploy.sh` deploys the newest commit on `develop` once its GitHub CI has passed. Cron on the NUC runs it every 5 minutes as the VM owner:
+
+```cron
+*/5 * * * * bash $HOME/lumen-tv/terraform/scripts/autodeploy.sh >> $HOME/lumen-tv/autodeploy.log 2>&1
+```
+
+What each run does:
+1. Fetches `develop` into a clone at `~/lumen-tv-src`.
+2. Stops if the commit is already handled, or if its CI is still running.
+3. If CI failed, logs it and skips that commit for good.
+4. Otherwise rsyncs the commit into `~/lumen-tv`. Files that only exist on the NUC are excluded and never deleted: `.env`, `data/`, `vm/`, `docker-compose.override.yml`, Terraform state and plans.
+5. Runs `terraform plan`.
+
+It applies the plan only when the changes are updates to the `shell_script.service[...]` resources, which rebuild the app. A plan that touches the VM, or creates, deletes or replaces anything, is logged as `not applied` for a manual apply. The last handled commit is in `~/lumen-tv/.autodeploy-rev`; delete that file to retry. The script takes a lock, so overlapping runs are skipped. Override the defaults with the `AUTODEPLOY_BRANCH`, `AUTODEPLOY_REPO`, `HOST_DIR` and `CLONE_DIR` environment variables.
+
 ## Bare metal
 
 Requires Node ≥ 24 (for `node:sqlite` and native TypeScript execution) and ffmpeg.

@@ -61,6 +61,7 @@ CI (`.github/workflows/ci.yml`) runs `typecheck`, `coverage`, `build`, and the D
 - Lagging stream repair: `server/src/tsfix.ts` (used by `playable()` in stream.ts); test streams in `server/test/helpers/ts.ts`.
 - Audio tracks: `server/src/tracks.ts` (ffmpeg stream listing, languages); web `web/src/tracks.ts` (`useTracks`, the player's Audio & subtitles menu).
 - Freeing server space: `server/src/cleanup.ts`.
+- NUC auto-deploy: `terraform/scripts/autodeploy.sh` (cron, every 5 min). It deploys `develop` after CI passes and only auto-applies plans that update `shell_script.service[...]`. A file that exists only on the NUC must be added to its rsync excludes, or `--delete` removes it.
 - Auth, signed links, login limits: `server/src/auth.ts`. Security headers: `app.ts`. Image proxy allowlist: `routes/library.ts` (`/api/img`).
 - Sync logic and scheduler: `server/src/sync.ts`. Streaming/session logic: `server/src/stream.ts`. Routes: `server/src/routes/*.ts`. App assembly: `server/src/app.ts`.
 - Web:

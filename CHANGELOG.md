@@ -8,6 +8,10 @@ All notable changes to Lumen TV. The format follows [Keep a Changelog](https://k
 
 - **Play from the beginning** button in the player for movies and episodes (episodes used to always resume). A stream converted on the server from a later point is requested again from the start.
 
+### Added (deployment)
+
+- **Automatic updates on the NUC**: every commit on `develop` is deployed once CI passes. Plans that would change the VM itself are left for a manual apply. See docs/DEPLOYMENT.md.
+
 ### Removed
 
 - **Skip intro** in the player. It didn't work reliably. Up next is unchanged. Intro spots that earlier versions stored on the device (`lumen.intro.*` in the browser's storage) are no longer used.
