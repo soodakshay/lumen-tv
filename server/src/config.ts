@@ -22,6 +22,8 @@ export const config = {
   appPassword: process.env.APP_PASSWORD ?? '',
   /** Proxies trusted for X-Forwarded-For/-Proto/-Host (see parseTrustProxy). Off by default. */
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+  /** ntfy topic URL (https://ntfy.sh/<topic>) for sign-in alerts. Empty: no alerts. Treat it as a secret. */
+  ntfyUrl: (process.env.NTFY_URL ?? '').trim(),
   ffmpegPath: process.env.FFMPEG_PATH ?? 'ffmpeg',
   /** Downloads never use the last this-many GB of the data disk (default 5). */
   /** whisper.cpp for live captions (installed in the Docker image). */

@@ -17,12 +17,17 @@ All notable changes to Lumen TV. The format follows [Keep a Changelog](https://k
 
 - **`TRUST_PROXY` setting** for running behind a reverse proxy (default: none). It lists the proxies whose `X-Forwarded-For`, `-Proto` and `-Host` headers are believed, so the login lockout counts each real client address (not the proxy's), `Secure` cookies are set for HTTPS requests that came through the proxy, and the authenticator label shows the public host name. docker-compose.yml passes it through from `.env`. New docs/DEPLOYMENT.md section "Public access via reverse proxy".
 
+### Added (alerts)
+
+- **Sign-in alerts through ntfy.** Set `NTFY_URL` (a full ntfy topic URL; empty = off) and Lumen sends a push when a full login (password and code) comes from an address that has never signed in before ("Lumen TV: new sign-in": address, browser/OS, time), and when an address is locked out ("Lumen TV: login locked for <ip>", at most once per address per lockout window). Known addresses are kept in the new `login_ips` table (migration 3). Sending is fire-and-forget with a 3 s timeout; failures are logged and never affect the login.
+
 ### Added (deployment)
 
 - **Automatic updates on the NUC**: every commit on `develop` is deployed once CI passes. Plans that would change the VM itself are left for a manual apply. See docs/DEPLOYMENT.md.
 
 ### Security
 
+- **New-address and lockout alerts** (see Added (alerts)), so a sign-in from somewhere unexpected or a password-guessing run is noticed.
 - **Forwarded headers are only believed from `TRUST_PROXY` addresses.** The `Secure` cookie flag used to follow any request's `X-Forwarded-Proto`; it now follows the protocol Fastify derives from trusted proxies only. **Behind Tailscale Serve, set `TRUST_PROXY` to keep `Secure` cookies** (see docs/DEPLOYMENT.md); without it the cookies still work, just without the flag. A client can't fake its address for the login lockout.
 
 - **Two-factor login (TOTP).** A correct password alone no longer signs in: it only grants a random, server-side, 5-minute pending login that the code step accepts. Codes: RFC 6238 (SHA1, 6 digits, 30 s, ±1 step), compared in constant time, each time step usable once. Wrong codes count toward the same lockout as wrong passwords (10 per 15 min per address), 5 wrong codes end a pending login, and only a full login clears the count.

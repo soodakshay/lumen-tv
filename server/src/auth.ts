@@ -4,6 +4,7 @@ import QRCode from 'qrcode';
 import { config } from './config.ts';
 import { sql } from './db.ts';
 import { HttpError } from './http.ts';
+import { describeAgent, notify, recordLoginIp } from './notify.ts';
 import { generateSecret, groupSecret, otpauthUrl, verifyTotp } from './totp.ts';
 
 const COOKIE = 'lumen_auth';
@@ -123,12 +124,17 @@ function loginBlocked(ip: string, now = Date.now()): number {
   return f.n >= loginLimits.maxFails ? f.first + loginLimits.windowMs - now : 0;
 }
 
-function loginFailed(ip: string, now = Date.now()) {
+/** Returns true when this failure is the one that starts a lockout (once per address per window). */
+function loginFailed(ip: string, now = Date.now()): boolean {
   const f = fails.get(ip);
   if (!f || now - f.first >= loginLimits.windowMs) fails.set(ip, { n: 1, first: now });
   else f.n++;
   if (fails.size > 1000) for (const [k, v] of fails) if (now - v.first >= loginLimits.windowMs) fails.delete(k);
+  return fails.get(ip)!.n === loginLimits.maxFails;
 }
+
+const lockoutBody = (ip: string) =>
+  `${ip} had ${loginLimits.maxFails} wrong passwords or codes. Locked for up to ${Math.round(loginLimits.windowMs / 60_000)} min.`;
 
 /** Test hook. */
 export function resetLoginLimits() {
@@ -215,7 +221,7 @@ export function registerAuth(app: FastifyInstance) {
     if (!enabled) return { ok: true };
     checkLimit(req, 'passwords');
     if (!safeEqual(String(password ?? ''), config.appPassword)) {
-      loginFailed(req.ip);
+      if (loginFailed(req.ip)) void notify('Lumen TV: login locked for ' + req.ip, lockoutBody(req.ip), req.log, 'warning');
       throw new HttpError(401, 'Wrong password');
     }
     // The password alone grants nothing but the code step, and doesn't clear the failure count: otherwise
@@ -251,13 +257,18 @@ export function registerAuth(app: FastifyInstance) {
     const code = String((req.body as { code?: unknown } | undefined)?.code ?? '').replace(/\s/g, '');
     const row = totpRow();
     if (!row || !useCode(row.secret, code)) {
-      loginFailed(req.ip);
+      if (loginFailed(req.ip)) void notify('Lumen TV: login locked for ' + req.ip, lockoutBody(req.ip), req.log, 'warning');
       if (p.tries + 1 >= PENDING_TRIES) pending.delete(p.token);
       else pending.set(p.token, { exp: p.exp, tries: p.tries + 1 });
       throw new HttpError(401, 'Wrong code');
     }
     pending.delete(p.token);
     fails.delete(req.ip);
+    // A first sign-in from an address never seen before: push an alert (not awaited, never fails the login).
+    if (recordLoginIp(req.ip)) {
+      const ua = describeAgent(req.headers['user-agent']);
+      void notify('Lumen TV: new sign-in', `IP ${req.ip}\n${ua}\n${new Date().toISOString()}`, req.log);
+    }
     reply.header('set-cookie', [
       `${COOKIE}=${sessionToken(authKey()!)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${secureOf(req)}`,
       `${PENDING_COOKIE}=; Path=/api/auth; HttpOnly; SameSite=Strict; Max-Age=0`,
