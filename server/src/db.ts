@@ -167,6 +167,16 @@ CREATE TABLE IF NOT EXISTS follows (
   error TEXT,
   PRIMARY KEY (portal_id, kind, series_id)
 );
+
+-- Two-factor login (auth.ts). One row at most. enrolled = 0 while the secret waits for its first valid code;
+-- last_step is the newest TOTP time step used (replay protection). Kept out of settings: /api/status returns those.
+CREATE TABLE IF NOT EXISTS totp (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  secret TEXT NOT NULL,
+  enrolled INTEGER NOT NULL DEFAULT 0,
+  last_step INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
 `);
 
 export type Params = Record<string, unknown> | unknown[];

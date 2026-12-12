@@ -6,7 +6,7 @@ import { AIRPLAY_KEY, airplayToTv } from '../components/CastButtons';
 import { LANGUAGES } from '../tracks';
 import { fmtWindow } from '../downloads';
 import { usePortal } from '../state';
-import type { Category, DownloadWindow, Portal } from '../types';
+import type { AuthStatus, Category, DownloadWindow, Portal } from '../types';
 
 const ago = (ts: number | null) => {
   if (!ts) return 'never';
@@ -48,7 +48,7 @@ export function SettingsPage() {
         };
       }>('/api/status'),
   });
-  const auth = useQuery({ queryKey: ['auth'], queryFn: () => api<{ required: boolean; ok: boolean }>('/api/auth') });
+  const auth = useQuery({ queryKey: ['auth'], queryFn: () => api<AuthStatus>('/api/auth') });
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['portals'] });
   const saveSetting = async (json: object) => {

@@ -15,6 +15,23 @@ docker compose logs -f
 APP_PASSWORD='…' TZ='Your/Zone' docker compose up -d --build
 ```
 
+With `APP_PASSWORD` set, the first login sets up two-factor login (authenticator app). Do it right after the first start: until then anyone with the password could set up their own authenticator.
+
+### Resetting two-factor login (lost phone)
+
+The authenticator secret is in `data/lumen.db`. To forget it (this signs every device out), run on the server:
+
+```bash
+# Docker (the container keeps running)
+docker compose exec -u node lumen node --disable-warning=ExperimentalWarning server/src/index.ts --reset-totp
+# Without Docker, from the repo (same DATA_DIR as the server)
+npm run reset-totp
+# NUC VM: SSH into the guest, then
+cd ~/lumen-tv && docker compose exec -u node lumen node --disable-warning=ExperimentalWarning server/src/index.ts --reset-totp
+```
+
+It prints `Authenticator removed. The next login sets up a new one.` (or `No authenticator was set up.`). Then sign in and scan the new QR code straight away.
+
 Updating: `git pull && docker compose up -d --build`. The schema is created with `CREATE TABLE IF NOT EXISTS`. If you add columns later, add a migration in `server/src/db.ts`, using `PRAGMA user_version`.
 
 ## NUC VirtualBox VM (Terraform)
@@ -85,8 +102,8 @@ Restart=always
 
 - The safest option is a private overlay network such as Tailscale or WireGuard. The app stays off the public internet, and the iPhone reaches it from anywhere.
 - If you expose it publicly:
-  - Set `APP_PASSWORD`.
-  - Put a TLS reverse proxy in front: Caddy, Traefik, or nginx, sending `X-Forwarded-Proto: https`. The login cookie is `HttpOnly; SameSite=Lax`, and `Secure` over HTTPS.
+  - Set `APP_PASSWORD` (this also turns on the two-factor login) and set up the authenticator straight away.
+  - Put a TLS reverse proxy in front: Caddy, Traefik, or nginx, sending `X-Forwarded-Proto: https`. The login cookies are `HttpOnly` (`SameSite=Lax` for the session, `Strict` for the 5-minute pending login), and `Secure` over HTTPS.
   - Proxy `/stream/*` without buffering, and allow long responses.
 - Portal credentials, including the optional portal login password, are stored unencrypted in `data/lumen.db`. Protect the data directory.
 - `/api/img` (images for HTTPS pages) only fetches from your portals' hosts and the hosts of their stored logos and posters.
