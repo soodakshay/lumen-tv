@@ -16,7 +16,7 @@ describe('schema', () => {
   test('creates the database file in DATA_DIR with all tables', () => {
     expect(fs.existsSync(path.join(config.dataDir, 'lumen.db'))).toBe(true);
     const tables = sql.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
-    expect(tables.map((t) => t.name)).toEqual(['categories', 'channels', 'downloads', 'epg', 'favorites', 'follows', 'history', 'portals', 'settings', 'vod_items']);
+    expect(tables.map((t) => t.name)).toEqual(['categories', 'channels', 'downloads', 'epg', 'favorites', 'follows', 'history', 'portals', 'settings', 'totp', 'vod_items']);
   });
 
   test('enables WAL and foreign keys', () => {

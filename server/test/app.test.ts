@@ -94,7 +94,7 @@ describe('routes and static build', () => {
     expect(res.json()).toMatchObject({ statusCode: 404, error: 'Not Found' });
     // API routes are registered.
     expect((await app.inject('/api/portals')).json()).toEqual([]);
-    expect((await app.inject('/api/auth')).json()).toEqual({ required: false, ok: true });
+    expect((await app.inject('/api/auth')).json()).toEqual({ required: false, ok: true, pending: null });
     await app.close();
   });
 
