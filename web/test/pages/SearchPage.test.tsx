@@ -49,7 +49,7 @@ describe('SearchPage', () => {
     type('ne');
     type('news & co');
     expect(await screen.findByText('Searching…')).toBeInTheDocument();
-    expect(searches(calls)).toEqual(['news & co']);
+    await waitFor(() => expect(searches(calls)).toEqual(['news & co'])); // the request goes out just after the spinner shows
     expect(calls[calls.length - 1].url.search).toBe('?q=news%20%26%20co');
 
     await act(async () =>
