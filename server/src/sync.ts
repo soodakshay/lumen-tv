@@ -8,6 +8,7 @@
 import { getClient } from './clients.ts';
 import { getSetting, sql, tx } from './db.ts';
 import { HttpError, nowSec, sleep } from './http.ts';
+import { searchKey } from './searchText.ts';
 import type { StalkerClient } from './stalker.ts';
 
 export type VodKind = 'vod' | 'series';
@@ -130,14 +131,15 @@ function saveLive(portalId: number, c: StalkerClient, genres: any[], channels: a
     sql.run('DELETE FROM channels WHERE portal_id = ?', [portalId]);
     for (const ch of channels) {
       if (ch?.id === undefined) continue;
+      const name = String(ch.name ?? `Channel ${ch.id}`);
       sql.run(
-        `INSERT OR REPLACE INTO channels (portal_id, id, number, name, logo, cmd, genre_id, xmltv_id, archive, archive_hours, censored)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO channels (portal_id, id, number, name, logo, cmd, genre_id, xmltv_id, archive, archive_hours, censored, search)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           portalId,
           String(ch.id),
           Number(ch.number) || null,
-          String(ch.name ?? `Channel ${ch.id}`),
+          name,
           absUrl(ch.logo, base),
           str(ch.cmd ?? ch.cmds?.[0]?.url),
           str(ch.tv_genre_id),
@@ -145,6 +147,7 @@ function saveLive(portalId: number, c: StalkerClient, genres: any[], channels: a
           Number(ch.tv_archive) === 1 || Number(ch.enable_tv_archive) === 1,
           Number(ch.tv_archive_duration) || null,
           Number(ch.censored) === 1,
+          searchKey(name),
         ],
       );
     }
@@ -191,14 +194,15 @@ const categoryJobs = new Map<string, CategoryJob>();
 
 export function vodRow(portalId: number, kind: string, categoryId: string, it: any, sort: number, gen: number, base: string) {
   const series = Array.isArray(it.series) && it.series.length ? it.series.map(Number) : undefined;
+  const name = String(it.name ?? it.o_name ?? `#${it.id}`);
   sql.run(
     `INSERT INTO vod_items (portal_id, kind, category_id, id, sort, gen, name, o_name, description, year, rating, poster, cmd,
-       duration, genres, director, actors, added, extra)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       duration, genres, director, actors, added, extra, search)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(portal_id, kind, category_id, id) DO UPDATE SET sort = excluded.sort, gen = excluded.gen, name = excluded.name,
        o_name = excluded.o_name, description = excluded.description, year = excluded.year, rating = excluded.rating,
        poster = excluded.poster, cmd = excluded.cmd, duration = excluded.duration, genres = excluded.genres,
-       director = excluded.director, actors = excluded.actors, added = excluded.added, extra = excluded.extra`,
+       director = excluded.director, actors = excluded.actors, added = excluded.added, extra = excluded.extra, search = excluded.search`,
     [
       portalId,
       kind,
@@ -206,7 +210,7 @@ export function vodRow(portalId: number, kind: string, categoryId: string, it: a
       String(it.id),
       sort,
       gen,
-      String(it.name ?? it.o_name ?? `#${it.id}`),
+      name,
       str(it.o_name),
       str(it.description),
       str(it.year),
@@ -219,6 +223,7 @@ export function vodRow(portalId: number, kind: string, categoryId: string, it: a
       str(it.actors),
       str(it.added),
       JSON.stringify({ series, isSeries: Number(it.is_series) === 1 || undefined }),
+      searchKey(name),
     ],
   );
 }

@@ -4,16 +4,22 @@ All JSON. Errors: `{ "error": "message" }` with an HTTP status (400 validation, 
 
 Static: client routes (e.g. `/live`) return `index.html`; unknown `/api/*`, `/stream/*` and `/assets/*` paths return a JSON 404.
 
-When `APP_PASSWORD` is set, everything under `/api/*` (except `/api/auth*`) requires the `lumen_auth` cookie. Two exceptions let AirPlay receivers (which don't have the cookie) fetch video:
+When `APP_PASSWORD` is set, everything under `/api/*` (except `/api/auth*`) requires the `lumen_auth` cookie, which only the second login step (authenticator code) sets. Two exceptions let AirPlay receivers (which don't have the cookie) fetch video:
 - `/stream/<sid>/…`: the random, short-lived session id is the key (unknown or ended ids → 410; ids replaced by a newer stream on the same portal → 409, so the app doesn't take the stream back). Starting a session (`POST /api/p/:pid/play`) still needs the cookie.
 - `/api/downloads/:id/file?exp=…&sig=…`: a signed link from `GET /api/downloads/:id/link`, valid for 12 hours.
 
 ## Auth
 | Method | Path | Body / query | Response |
 | --- | --- | --- | --- |
-| GET | `/api/auth` | | `{required, ok}` |
-| POST | `/api/auth/login` | `{password}` | `{ok}` + sets cookie (`Secure` over HTTPS). 401 wrong password; 429 after 10 wrong ones in 15 min from one address. |
-| POST | `/api/auth/logout` | | `{ok}` + clears cookie |
+| GET | `/api/auth` | | `{required, ok, pending}`. `pending`: `'enroll'` \| `'totp'` while this browser holds a valid pending login (password done, code still to come), else `null`. |
+| POST | `/api/auth/login` | `{password}` | Without `APP_PASSWORD`: `{ok: true}`. Otherwise `{ok: false, next: 'enroll' \| 'totp'}` + sets `lumen_pending` (random, server-side, 5 min, `Path=/api/auth`, `HttpOnly; SameSite=Strict`, `Secure` over HTTPS). **No session yet.** 401 wrong password; 429 when the address is locked out. |
+| GET | `/api/auth/enroll` | `lumen_pending` cookie | First login only: `{secret, grouped, otpauthUrl, qr}` (`TotpEnrollment`; `qr` is an SVG data URL; `Cache-Control: no-store`). The same secret until a code confirms it. 401 no/expired pending login · 409 an authenticator is already set up · 404 without `APP_PASSWORD`. |
+| POST | `/api/auth/totp` | `{code}` + `lumen_pending` cookie | Checks the 6-digit code (confirms enrollment the first time). `{ok: true}` + sets `lumen_auth` (one year, `HttpOnly; SameSite=Lax`, `Secure` over HTTPS) and clears `lumen_pending`. 401 `Wrong code` (a used or older time step counts as wrong; 5 wrong codes end the pending login) or `Sign-in expired. Enter your password again.` · 429 locked out · 404 without `APP_PASSWORD`. |
+| POST | `/api/auth/logout` | | `{ok}` + clears `lumen_auth` and `lumen_pending` (and forgets the pending login) |
+
+Lockout: wrong passwords and wrong codes count together, 10 per 15 min per address. Only a full login (password + code) clears the count.
+
+TOTP: RFC 6238, SHA1, 6 digits, 30 s steps, ±1 step accepted, each step usable once. URI: `otpauth://totp/Lumen%20TV:<host>?secret=…&issuer=Lumen%20TV&algorithm=SHA1&digits=6&period=30`.
 
 ## Server, settings, portals
 | Method | Path | Body / query | Response |
@@ -38,10 +44,10 @@ When `APP_PASSWORD` is set, everything under `/api/*` (except `/api/auth*`) requ
 | GET | `/api/p/:pid/live/channels/:cid/epg` | | upcoming programs (falls back to portal short EPG) |
 | GET | `/api/p/:pid/epg` | `from`, `to` (epoch s), `channels` (comma ids, max 200) | `{[channelId]: Program[]}` |
 | GET | `/api/p/:pid/:kind/categories` | kind = `vod` \| `series` | `[{id, title, hidden, censored, count, synced_at}]` |
-| GET | `/api/p/:pid/:kind/items` | `category`, `q`, `offset`, `limit` (≤200) — or just `q` for portal search | `{items, total, complete}` |
+| GET | `/api/p/:pid/:kind/items` | `category`, `q`, `offset`, `limit` (≤200) — or just `q` for portal search. With both `category` and `q`, only that category's items that match like the global search (any word order, prefixes, typo tolerance), best match first, `total` = all matches (not the category count) | `{items, total, complete}` |
 | GET | `/api/p/:pid/:kind/items/:id` | | item detail (no `cmd`) |
 | GET | `/api/p/:pid/:kind/items/:id/seasons` | | `[{id, name, episodes: [{num, name, cmd}]}]` |
-| GET | `/api/p/:pid/search` | `q` (≥2 chars) | `{live, vod, series}` |
+| GET | `/api/p/:pid/search` | `q` (≥2 chars). Words in any order, word prefixes, accent/punctuation/case-insensitive, one typo tolerated in long words; best matches first (see ARCHITECTURE.md, Search) | `{live, vod, series}` (at most 60 each) |
 | GET | `/api/img` | `u` (http/https image URL) | proxied image (for http logos on https pages). Only hosts of the portals and of stored logos/posters: others → 403. |
 
 ## User data

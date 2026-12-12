@@ -29,7 +29,8 @@ server/src/
   stream.ts         play sessions: HLS proxy, byte-range proxy, ffmpeg remux, TS passthrough
   captions.ts       live captions: ffmpeg → 16 kHz PCM → 10 s WAV chunks → whisper-cli → cues (one job at a time)
   tsfix.ts          repairs MPEG-TS segments whose video decode times lag (their audio is segments later)
-  auth.ts           optional APP_PASSWORD cookie gate (+ signed download links; /stream/<sid> open by session id)
+  auth.ts           optional login: APP_PASSWORD, then a TOTP code (pending cookie, enrollment, replay/lockout); signed download links; /stream/<sid> open by session id
+  totp.ts           RFC 6238 TOTP + base32 + otpauth URI (node:crypto only)
   routes/
     portals.ts      portals CRUD, test connection, sync triggers, status, settings
     library.ts      live categories/channels, EPG, VOD/series categories/items/seasons, search, image proxy
@@ -37,7 +38,7 @@ server/src/
     play.ts         POST play → resolve stream URL → create session; GET /stream/:sid/:file
 web/src/
   main.tsx, App.tsx state.tsx (active portal), api.ts (fetch wrapper), hooks.ts, types.ts, styles.css
-  components/       VideoPlayer, PlayerOverlay (fullscreen player context), ChannelList, ui (Sheet, Logo, GroupList…), Icons
+  components/       VideoPlayer, PlayerOverlay (fullscreen player context), ChannelList, Login (password, authenticator code and setup screens), ui (Sheet, Logo, GroupList…), Icons
   pages/            LivePage, GuidePage, VodPage (+VodDetail, Episodes), SearchPage, SettingsPage, PortalForm
 ```
 
@@ -55,6 +56,7 @@ web/src/
 | `settings` | `key` | JSON values (`epgHours`, `downloadConcurrency`). |
 | `downloads` | `id` | One per (portal, kind, item). `request` = the play body used to resolve the link; `data` = history data from the client; `status` queued \| downloading \| ready \| failed with `progress`, `bytes`, `duration`, `error`. File: `DATA_DIR/downloads/<id>.mp4` (`.part.mp4` while running). |
 | `follows` | `(portal_id, kind, series_id)` | Followed shows; `known` = JSON array of episode item ids seen (new ones get queued). |
+| `totp` | `id` (always 1) | Two-factor login: base32 `secret`, `enrolled` (0 until the first valid code), `last_step` (newest time step used; replay protection). Deleted by `--reset-totp`. Not in `settings`, because `/api/status` returns all settings. |
 
 Deleting a portal cascades to all its rows.
 
@@ -63,7 +65,11 @@ Deleting a portal cascades to all its rows.
 - **Live** (groups + channels) and **EPG** are synced in full: on portal creation, then by the scheduler every 12 h (EPG every 4 h). `get_all_channels` is used when available, else paged `get_ordered_list`.
 - **Movies/series categories** are synced with the live sync. **Items** are synced **per category on first open** (`ensureCategory`), because portals page 10–20 items per request — a big library can be thousands of requests. The first page is written immediately and the rest stream in the background (concurrency 3); the items endpoint waits until enough rows exist for the requested page. Re-synced after 12 h (stale-while-revalidate via `gen`).
 - **Full library sync** (Settings) walks every visible category.
-- **Search**: channels from SQLite; movies/series from the portal's own `search` (first 3 pages) merged with local rows.
+- **Search** (`GET /api/p/:pid/search`): channels from SQLite; movies/series from the portal's own `search` (first 3 pages) merged with local rows, then all matched locally.
+  - **Normal form** (`searchText.ts`, `normalize`): lowercase, no diacritics, apostrophes (`' ’ ʼ` `` ` ``) removed, other punctuation as spaces, `&` as `and`, no provider prefix (`EN |`, `UK:`, `[UK]`), no quality/year decorations (`[4K]`, `FHD`, `(2019)`), single spaces. It is stored padded with spaces (` star trek `) in `channels.search` and `vod_items.search`, written at sync time (`saveLive`, `vodRow`) and backfilled by migration 1 (`PRAGMA user_version`); migration 2 rebuilt the keys when apostrophes started being removed. In-category search (`items?category=&q=`) uses the same function (`searchPage`, scoped to the category, ordered by rank then length then `sort`, with `total` = all matches and the typo fallback).
+  - **Query** (`search.ts`, `searchHits`): the query is normalized the same way; stop words (the, a, an, of) are dropped unless nothing else is left. Every word must be a word prefix (`search LIKE '% word%'`). Rank in SQL: exact title, starts with the query, words in order (`'% a% b%'`), any order; then shorter title, then channel number / name. Movies of several categories collapse by `id`.
+  - **Typos**: only when the strict query finds nothing. Words of 5+ characters may differ by one edit: SQL prefilters on either half of the word (one edit spoils at most one half; max 3000 candidates), JS verifies (`fuzzyMatches`).
+  - The scan is a LIKE over one indexed-by-portal column: about 25 ms (up to 65 ms with typos) for 100,000 rows. Rows inserted without `search` (tests, scripts) are not found: set it with `searchKey(name)`. `SELECT *` on those tables returns it, so `items/:id` deletes it from the payload.
 - Sync progress is in-memory (`getSyncState`) and polled by the UI via `GET /api/portals`.
 
 ## Playback pipeline

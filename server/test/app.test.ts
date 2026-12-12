@@ -37,6 +37,40 @@ describe('logger', () => {
   });
 });
 
+describe('trusted proxies', () => {
+  const probe = async (opts: { trustProxy?: string[] | false }) => {
+    const app = await buildApp({ logger: false, ...opts });
+    app.get('/api/__test/who', async (req) => ({ ip: req.ip, proto: req.protocol }));
+    return app;
+  };
+  const ask = (app: Awaited<ReturnType<typeof probe>>, remoteAddress: string) =>
+    app.inject({ url: '/api/__test/who', remoteAddress, headers: { 'x-forwarded-for': '198.51.100.7', 'x-forwarded-proto': 'https' } });
+
+  test('by default X-Forwarded-* is ignored (config.trustProxy is off)', async () => {
+    const app = await probe({});
+    expect((await ask(app, '10.0.2.2')).json()).toEqual({ ip: '10.0.2.2', proto: 'http' });
+    await app.close();
+  });
+
+  test('TRUST_PROXY addresses may set the client address and protocol; others may not', async () => {
+    const app = await probe({ trustProxy: ['10.0.2.2'] });
+    expect((await ask(app, '10.0.2.2')).json()).toEqual({ ip: '198.51.100.7', proto: 'https' });
+    expect((await ask(app, '203.0.113.9')).json()).toEqual({ ip: '203.0.113.9', proto: 'http' });
+    await app.close();
+  });
+
+  test('the option falls back to config.trustProxy', async () => {
+    config.trustProxy = ['10.0.2.2'];
+    try {
+      const app = await probe({});
+      expect((await ask(app, '10.0.2.2')).json().ip).toBe('198.51.100.7');
+      await app.close();
+    } finally {
+      config.trustProxy = false;
+    }
+  });
+});
+
 describe('error handler', () => {
   test('maps errors to { error } with their status code; logs only 5xx', async () => {
     const app = await buildApp();
@@ -94,7 +128,7 @@ describe('routes and static build', () => {
     expect(res.json()).toMatchObject({ statusCode: 404, error: 'Not Found' });
     // API routes are registered.
     expect((await app.inject('/api/portals')).json()).toEqual([]);
-    expect((await app.inject('/api/auth')).json()).toEqual({ required: false, ok: true });
+    expect((await app.inject('/api/auth')).json()).toEqual({ required: false, ok: true, pending: null });
     await app.close();
   });
 

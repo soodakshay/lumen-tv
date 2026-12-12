@@ -178,11 +178,11 @@ describe('movies & series', () => {
 
   test('search without category merges portal search results into local results', async () => {
     const p = addPortal(portal);
-    sql.run("INSERT INTO vod_items (portal_id, kind, category_id, id, name) VALUES (?, 'vod', 'x', 'local1', 'movie 2 local')", [p]);
+    sql.run("INSERT INTO vod_items (portal_id, kind, category_id, id, name, search) VALUES (?, 'vod', 'x', 'local1', 'movie 2 local', ' movie 2 local ')", [p]);
     const res = (await get(`/api/p/${p}/vod/items?q=Movie 2&limit=4`)).json();
     expect(res.total).toBeNull();
     expect(res.complete).toBe(true);
-    expect(res.items.map((i: any) => i.name)).toEqual(['Movie 2', 'movie 2 local', 'Movie 20', 'Movie 21']);
+    expect(res.items.map((i: any) => i.name)).toEqual(['Movie 2', 'Movie 20', 'Movie 21', 'Movie 22']);
     expect(portal.requests.find((r) => r.query.search)!.query).toMatchObject({ type: 'vod', search: 'Movie 2', category: '*' });
     expect(sql.get("SELECT COUNT(*) AS n FROM vod_items WHERE portal_id = ? AND category_id = '__search'", [p]).n).toBe(11);
 

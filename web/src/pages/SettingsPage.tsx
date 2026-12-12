@@ -2,10 +2,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api';
+import { AIRPLAY_KEY, airplayToTv } from '../components/CastButtons';
 import { LANGUAGES } from '../tracks';
 import { fmtWindow } from '../downloads';
 import { usePortal } from '../state';
-import type { Category, DownloadWindow, Portal } from '../types';
+import type { AuthStatus, Category, DownloadWindow, Portal } from '../types';
 
 const ago = (ts: number | null) => {
   if (!ts) return 'never';
@@ -47,7 +48,7 @@ export function SettingsPage() {
         };
       }>('/api/status'),
   });
-  const auth = useQuery({ queryKey: ['auth'], queryFn: () => api<{ required: boolean; ok: boolean }>('/api/auth') });
+  const auth = useQuery({ queryKey: ['auth'], queryFn: () => api<AuthStatus>('/api/auth') });
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['portals'] });
   const saveSetting = async (json: object) => {
@@ -248,6 +249,7 @@ export function SettingsPage() {
         <p className="setting-hint">
           These free up space on the server. Watched means played to the end. Copies saved on a device are kept.
         </p>
+        <AirplaySetting />
       </section>
 
       <section className="settings-section">
@@ -326,5 +328,33 @@ function GroupManager({ pid }: { pid: number }) {
         </div>
       )}
     </section>
+  );
+}
+
+/** Per device (localStorage): whether AirPlay sends the video itself to the TV, see airplayToTv. */
+function AirplaySetting() {
+  const [on, setOn] = useState(airplayToTv);
+  return (
+    <>
+      <label className="row-setting">
+        AirPlay video to the TV
+        <select
+          className="select"
+          value={on ? 'on' : 'off'}
+          onChange={(e) => {
+            localStorage.setItem(AIRPLAY_KEY, e.target.value === 'on' ? '1' : '0');
+            setOn(e.target.value === 'on');
+          }}
+        >
+          <option value="off">Off (Screen Mirroring)</option>
+          <option value="on">On</option>
+        </select>
+      </label>
+      <p className="setting-hint">
+        This device only. Off: use Screen Mirroring from Control Center; the TV shows the video as part of the screen
+        and works with any TV. On: the player's AirPlay button sends the video to the TV, which then loads it from
+        your server itself. Only for a TV that can reach the server, such as an Apple TV with Tailscale.
+      </p>
+    </>
   );
 }

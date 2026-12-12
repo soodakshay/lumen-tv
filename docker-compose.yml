@@ -10,6 +10,10 @@ services:
       - APP_PASSWORD=${APP_PASSWORD:-}
       # Your timezone (sent to the portal; affects EPG times on some portals).
       - TZ=${TZ:-UTC}
+      # Reverse proxies trusted for X-Forwarded-* (addresses/CIDRs, comma-separated). Empty: none.
+      - TRUST_PROXY=${TRUST_PROXY:-}
+      # ntfy topic URL for sign-in alerts (new address, lockout). Empty: no alerts. Treat it as a secret.
+      - NTFY_URL=${NTFY_URL:-}
       # Downloads always leave this many GB free on the data disk.
       - DOWNLOAD_MIN_FREE_GB=${DOWNLOAD_MIN_FREE_GB:-5}
     volumes:

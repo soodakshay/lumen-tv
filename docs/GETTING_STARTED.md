@@ -68,14 +68,14 @@ Over plain `http://` on your LAN everything plays, but iOS only allows **Save of
    This serves Lumen at `https://<server-name>.<your-tailnet>.ts.net` (shown by `tailscale serve status`).
 4. Use that HTTPS address on the iPhone from now on, at home and away.
 
-To use **AirPlay** to an Apple TV, install Tailscale on the Apple TV too (it fetches the video itself).
+To watch on a TV, use **Screen Mirroring** from the iPhone's Control Center (any AirPlay TV). For the AirPlay button that sends the video itself, turn on Settings → **AirPlay video to the TV** on that device, and install Tailscale on the Apple TV (it fetches the video from your server). Smart TVs can't run Tailscale, so keep the setting off for them.
 
 Never forward port 8787 on your router. If you must expose Lumen publicly, see [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## 5. Install the app on the iPhone
 
 1. Open the address from step 4 (or `http://<server-ip>:8787`) in **Safari**.
-2. Sign in with your `APP_PASSWORD`.
+2. Sign in with your `APP_PASSWORD`. The first time, Lumen then shows a QR code and a backup key for two-factor login: tap **Add to an authenticator app** (or copy the key into Apple Passwords / your authenticator), save the backup key somewhere safe, and enter the 6-digit code. Later logins ask for the password and a current code. Lost the phone? See [DEPLOYMENT.md](DEPLOYMENT.md#resetting-two-factor-login-lost-phone).
 3. Tap **Share → Add to Home Screen**. Open Lumen from the Home Screen from now on: it runs full screen and keeps working offline for saved videos.
 
 ## 6. Add your portal
@@ -108,7 +108,7 @@ In **Settings**:
 - **Guide**: tap a program to watch it, catch up (archive channels), or **Record** it.
 - **Movies / Series**: browse, play, resume. On a show: **Download season**, **Auto-download new episodes**.
 - **Downloads**: progress, Play, **Save offline** (keeps a copy on the iPhone), recordings.
-- **In the player**: **CC** live captions (made on your server), the speech bubble for audio/subtitle tracks, AirPlay, picture in picture, Fill screen, Skip intro, Up next.
+- **In the player**: **CC** live captions (made on your server), the speech bubble for audio/subtitle tracks, AirPlay, picture in picture, Fill screen, Up next.
 
 ## Updating
 

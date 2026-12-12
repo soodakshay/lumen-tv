@@ -5,6 +5,8 @@ import { sql, tx } from '../db.ts';
 import { HttpError, intParam, nowSec } from '../http.ts';
 import { loadSeasons } from '../seasons.ts';
 import { STB_UA } from '../stalker.ts';
+import { searchHits, searchPage, type Scope } from '../search.ts';
+import { parseQuery } from '../searchText.ts';
 import { saveEpg, vodRow, waitForCategory, type VodKind } from '../sync.ts';
 
 const pidOf = (req: FastifyRequest) => intParam((req.params as any).pid, 'portal');
@@ -116,21 +118,31 @@ export async function libraryRoutes(app: FastifyInstance) {
 
     if (q.category) {
       const { complete } = await waitForCategory(pid, kind, q.category, offset + limit);
-      const params: Record<string, unknown> = { pid, kind, cat: q.category, limit, offset };
-      let where = 'portal_id = :pid AND kind = :kind AND category_id = :cat';
-      if (search) {
-        where += ' AND name LIKE :q';
-        params.q = `%${search}%`;
-      }
-      const items = sql.all(`SELECT ${VOD_COLS} FROM vod_items WHERE ${where} ORDER BY sort LIMIT :limit OFFSET :offset`, params);
       const cat = sql.get<{ item_count: number | null }>('SELECT item_count FROM categories WHERE portal_id = ? AND kind = ? AND id = ?', [
         pid,
         kind,
         q.category,
       ]);
-      const total = search
-        ? sql.get<{ n: number }>(`SELECT COUNT(*) AS n FROM vod_items WHERE ${where}`, { pid, kind, cat: q.category, q: params.q })!.n
-        : (cat?.item_count ?? items.length);
+      if (search) {
+        // Same matching and ranking as the global search, inside the category (best match first, paged).
+        const scope: Scope = {
+          table: 'vod_items',
+          where: 'portal_id = :pid AND kind = :kind AND category_id = :cat',
+          params: { pid, kind, cat: q.category },
+          tieBreak: 'sort',
+          groupById: false,
+        };
+        const { hits, total } = searchPage(scope, parseQuery(search), limit, offset);
+        return { items: vodRows(hits), total, complete };
+      }
+      const items = sql.all(`SELECT ${VOD_COLS} FROM vod_items WHERE portal_id = :pid AND kind = :kind AND category_id = :cat ORDER BY sort LIMIT :limit OFFSET :offset`, {
+        pid,
+        kind,
+        cat: q.category,
+        limit,
+        offset,
+      });
+      const total = cat?.item_count ?? items.length;
       return { items, total, complete };
     }
 
@@ -147,6 +159,7 @@ export async function libraryRoutes(app: FastifyInstance) {
     ]);
     if (!item) throw new HttpError(404, 'Item not found');
     delete item.cmd;
+    delete item.search;
     return item;
   });
 
@@ -159,10 +172,7 @@ export async function libraryRoutes(app: FastifyInstance) {
     const pid = pidOf(req);
     const q = String((req.query as any).q ?? '').trim();
     if (q.length < 2) return { live: [], vod: [], series: [] };
-    const live = sql.all(
-      `SELECT ${CHANNEL_COLS} FROM channels c ${NOW_JOIN} WHERE c.portal_id = :pid AND c.name LIKE :q ORDER BY c.number LIMIT 60`,
-      { pid, now: nowSec(), q: `%${q}%` },
-    );
+    const live = searchChannels(pid, q, 60);
     const [vod, series] = await Promise.all([searchVod(pid, 'vod', q, 60), searchVod(pid, 'series', q, 60)]);
     return { live, vod, series };
   });
@@ -222,8 +232,40 @@ async function searchVod(pid: number, kind: VodKind, q: string, limit: number) {
   } catch {
     /* portal search unsupported — local results only */
   }
-  return sql.all(
-    `SELECT ${VOD_COLS} FROM vod_items WHERE portal_id = :pid AND kind = :kind AND name LIKE :q GROUP BY id ORDER BY name COLLATE NOCASE LIMIT :limit`,
-    { pid, kind, q: `%${q}%`, limit },
+  const hits = searchHits(
+    { table: 'vod_items', where: 'portal_id = :pid AND kind = :kind', params: { pid, kind }, tieBreak: 'name COLLATE NOCASE', groupById: true },
+    parseQuery(q),
+    limit,
   );
+  return vodRows(hits);
+}
+
+/** The listed columns of the hit rows, in hit order. */
+function vodRows(hits: { rid: number }[]) {
+  return inOrder(
+    hits,
+    sql.all(`SELECT rowid AS rid, ${VOD_COLS} FROM vod_items WHERE rowid IN (SELECT value FROM json_each(:rids))`, { rids: hits.map((h) => h.rid) }),
+  );
+}
+
+/** Channels matching the query (words in any order, typo tolerant), best first, with what is on now. */
+function searchChannels(pid: number, q: string, limit: number) {
+  const scope: Scope = { table: 'channels', where: 'portal_id = :pid', params: { pid }, tieBreak: 'number', groupById: false };
+  const hits = searchHits(scope, parseQuery(q), limit);
+  return inOrder(
+    hits,
+    sql.all(`SELECT c.rowid AS rid, ${CHANNEL_COLS} FROM channels c ${NOW_JOIN} WHERE c.rowid IN (SELECT value FROM json_each(:rids))`, {
+      rids: hits.map((h) => h.rid),
+      now: nowSec(),
+    }),
+  );
+}
+
+/** Rows fetched by rowid, put back in hit order without the helper `rid` column. */
+function inOrder(hits: { rid: number }[], rows: { rid: number }[]) {
+  const byRid = new Map(rows.map((r) => [r.rid, r]));
+  return hits.map(({ rid }) => {
+    const { rid: _rid, ...row } = byRid.get(rid)!;
+    return row;
+  });
 }

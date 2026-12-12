@@ -11,6 +11,15 @@ type SafariVideo = HTMLVideoElement & {
 
 const PIP = 'picture-in-picture';
 
+/**
+ * This device's choice (Settings): may AirPlay send the video to the TV? Then the TV loads the stream from
+ * this server itself, which works only for a TV that can reach it (e.g. an Apple TV with Tailscale). iOS
+ * does that during Screen Mirroring too, so on any other TV the video failed to play ("could not be decoded").
+ * Off (the default): iOS keeps the video on the phone and Screen Mirroring shows it like the rest of the screen.
+ */
+export const AIRPLAY_KEY = 'lumen.airplay';
+export const airplayToTv = () => localStorage.getItem(AIRPLAY_KEY) === '1';
+
 function safariPip(v: SafariVideo): boolean {
   return Boolean(v.webkitSupportsPresentationMode?.(PIP));
 }
@@ -30,8 +39,9 @@ function togglePip(v: SafariVideo) {
 }
 
 /**
- * AirPlay (wherever Safari offers the picker: iOS doesn't always report nearby receivers to Home Screen
- * apps, so the button doesn't wait for that) and picture in picture (where supported).
+ * AirPlay (when this device sends the video to the TV, see airplayToTv; wherever Safari offers the picker:
+ * iOS doesn't always report nearby receivers to Home Screen apps, so the button doesn't wait for that) and
+ * picture in picture (where supported).
  */
 export function CastButtons({ videoRef }: { videoRef: RefObject<HTMLVideoElement | null> }) {
   const [airplay, setAirplay] = useState(false);
@@ -41,7 +51,7 @@ export function CastButtons({ videoRef }: { videoRef: RefObject<HTMLVideoElement
     const v = videoRef.current as SafariVideo | null;
     if (!v) return;
     setPip(canPip(v));
-    setAirplay(Boolean(v.webkitShowPlaybackTargetPicker));
+    setAirplay(airplayToTv() && Boolean(v.webkitShowPlaybackTargetPicker));
   }, [videoRef]);
 
   const video = () => videoRef.current as SafariVideo;

@@ -1429,9 +1429,50 @@ h3 {
   align-items: center;
   justify-content: center;
   padding: 20px;
+  overflow-y: auto;
 }
 .login .form {
   width: min(360px, 100%);
+  /* Centred, but scrolls from the top when taller than the screen (enrollment on a small phone). */
+  margin: auto 0;
+}
+.login .form p {
+  margin: 0;
+}
+/* Two-factor login: QR code, backup key, code field. */
+.totp-qr {
+  align-self: center;
+  width: 200px;
+  height: 200px;
+  padding: 8px;
+  border-radius: 10px;
+  background: #fff;
+}
+.totp-key {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+}
+.totp-key code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  word-spacing: 0.3em;
+  user-select: all;
+  -webkit-user-select: all;
+}
+.totp-key .btn {
+  align-self: flex-start;
+}
+.form input.code-input {
+  font-size: 24px;
+  letter-spacing: 0.3em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- History ---------- */
@@ -1880,9 +1921,8 @@ a.btn.small {
   text-align: right;
 }
 
-/* ---------- Player: Skip intro and Up next ---------- */
+/* ---------- Player: Up next ---------- */
 
-.skip-intro,
 .up-next {
   position: absolute;
   right: calc(16px + var(--safe-r));

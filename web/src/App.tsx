@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router';
 import { api } from './api';
+import { Login } from './components/Login';
 import { IconDownload, IconGuide, IconHistory, IconMovie, IconSearch, IconSeries, IconSettings, IconTv } from './components/Icons';
 import { PlayerProvider } from './components/PlayerOverlay';
 import { Spinner } from './components/ui';
@@ -15,6 +16,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { VodPage } from './pages/VodPage';
 import { offline } from './offline';
 import { PortalProvider, usePortal } from './state';
+import type { AuthStatus } from './types';
 
 const NAV = [
   { to: '/live', label: 'Live TV', icon: <IconTv /> },
@@ -33,7 +35,7 @@ export default function App() {
     queryKey: ['auth'],
     networkMode: 'always',
     // A server that doesn't answer (e.g. the NUC is off but the VPN is on) shows the offline view instead of a spinner.
-    queryFn: () => api<{ required: boolean; ok: boolean }>('/api/auth', { signal: AbortSignal.timeout(8000) }),
+    queryFn: () => api<AuthStatus>('/api/auth', { signal: AbortSignal.timeout(8000) }),
   });
   useEffect(() => {
     const on = () => qc.invalidateQueries({ queryKey: ['auth'] });
@@ -54,7 +56,7 @@ export default function App() {
 
   if (auth.isPending) return <Spinner />;
   if (auth.error) return <Offline error={auth.error as Error} />;
-  if (auth.data?.required && !auth.data.ok) return <Login />;
+  if (auth.data?.required && !auth.data.ok) return <Login pending={auth.data.pending} />;
 
   return (
     <BrowserRouter>
@@ -141,37 +143,6 @@ function SyncBanner() {
     <div className="sync-banner">
       <span className="dot" /> Syncing {portal.name}: {portal.sync.stage}
       {portal.sync.progress != null ? ` (${portal.sync.progress}%)` : '…'}
-    </div>
-  );
-}
-
-function Login() {
-  const qc = useQueryClient();
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    try {
-      await api('/api/auth/login', { method: 'POST', json: { password } });
-      qc.invalidateQueries();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
-  return (
-    <div className="login">
-      <form className="form card" onSubmit={submit}>
-        <h1>Lumen TV</h1>
-        <label>
-          Password
-          <input type="password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
-        </label>
-        {error && <div className="notice err">{error}</div>}
-        <button className="btn primary" type="submit">
-          Sign in
-        </button>
-      </form>
     </div>
   );
 }

@@ -20,17 +20,17 @@ The browser never talks to the IPTV provider directly. A small Node server logs 
 - **Record live TV**: in the TV guide, open a program that hasn't ended and tap **Record** (it records from a minute early to two minutes late). Recordings show on the Downloads page while scheduled and while recording (with **Stop**), then play, save offline and caption like any download. A dropped stream is reconnected and the recording continues; if the provider allows only one stream, a running download pauses while a recording runs, and watching something else during a recording may cut it.
 - **Audio & subtitles**: pick a **Preferred audio language** in Settings and Lumen plays that track when a movie, episode or channel has it. The speech-bubble button in the player switches audio tracks and turns subtitles on or off (subtitles come from the provider's stream). Downloads keep every audio track.
 - **Live captions (CC)**: tap **CC** in the player and the server turns the audio of a movie, episode or download into English captions as you watch (whisper.cpp, running on your own server; nothing is sent anywhere). They start a few seconds after you turn them on and follow seeks. The setting is remembered. Not available for live TV yet, and captions don't show in iOS native fullscreen (use the app's Fill button instead). Transcribing needs CPU: about 3× faster than real time on 4 cores.
-- **Up next and Skip intro**: near the end of an episode a card offers the next one (the following season too), and it starts by itself 5 s after the end unless you hide the card. Skip intro learns per show: skip an intro once by dragging forward, and the other episodes offer **Skip intro** at that spot.
-- **AirPlay and picture in picture**: buttons in the player (AirPlay appears when an Apple TV is nearby). The Apple TV fetches the video itself, so it must reach the server: on Tailscale, install Tailscale on the Apple TV too. Videos saved on the phone (Save offline) can't be AirPlayed; play the server copy instead.
+- **Up next**: near the end of an episode a card offers the next one (the following season too), and it starts by itself 5 s after the end unless you hide the card.
+- **TV, AirPlay and picture in picture**: to watch on a TV, use **Screen Mirroring** from the iPhone's Control Center; it works with any AirPlay TV. Settings → **AirPlay video to the TV** (per device, off by default) adds an AirPlay button that sends the video itself to the TV instead. The TV then loads it from your server, so it must reach the server: only for a TV that can, such as an Apple TV with Tailscale installed. Smart TVs can't run Tailscale; with the setting on, iOS sends the video to them during Screen Mirroring too and it fails to play. Videos saved on the phone (Save offline) can't be AirPlayed; play the server copy instead. Picture in picture is a button in the player.
 - **Downloads**: save movies and episodes on the server (1–3 at once, set in Settings; with progress, speed, automatic and manual retry, and delete; a show's episodes are grouped under the show; **Download season** queues a whole season; **Retry all failed** in one tap), play them without the provider, and **Save offline** to keep a copy on the iPhone for watching with no connection. The app opens offline and lists what's saved on the device. To free server space, Settings can delete a download from the server once it's saved offline, and delete watched downloads after 1–30 days (both off by default).
-- **Search** across channels, movies and series.
+- **Search** across channels, movies and series: words in any order, prefixes, accents and punctuation ignored, typo tolerant, best match first.
 - **Multiple portals**, hide/show groups, background sync into SQLite.
 - **Automatic STB model detection**: Lumen finds the box model your account is bound to and remembers it.
 - **Responsive layout**:
   - Phones: bottom tab bar.
   - Phones in landscape: slim side navigation, with channels on the left and the player on the right.
   - Tablets and desktops: side rail.
-- Optional password protection.
+- Optional login: a password plus a code from an authenticator app (two-factor).
 
 ### Why ffmpeg?
 
@@ -84,7 +84,7 @@ Your portals, favorites and history are kept in `./data`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `APP_PASSWORD` | _(empty)_ | If set, the app asks for this password. |
+| `APP_PASSWORD` | _(empty)_ | If set, the app asks for this password and then a code from an authenticator app (set up at the first login). Unset: no login at all, and no two-factor step. |
 | `TZ` | system / `UTC` in Docker | Server timezone. It is also the default portal timezone. |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | Bind address |
@@ -92,12 +92,14 @@ Your portals, favorites and history are kept in `./data`.
 | `FFMPEG_PATH` | `ffmpeg` | ffmpeg binary |
 | `WEB_DIST` | `./web/dist` | Built web app to serve |
 | `LOG_LEVEL` | `info` | Fastify/pino log level |
+| `TRUST_PROXY` | _(empty: trust no proxy)_ | Comma-separated addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-For`, `-Proto` and `-Host` headers are believed (for example `10.0.2.2,172.16.0.0/12`). The client address (login lockout) and the HTTPS check for `Secure` cookies come from them. Leave it empty without a proxy; never use `0.0.0.0/0`. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#public-access-via-reverse-proxy). |
+| `NTFY_URL` | _(empty: no alerts)_ | A full [ntfy](https://ntfy.sh) topic URL (`https://ntfy.sh/<long-random-topic>`). With it set, a push is sent when someone completes a login (password and code) from an address that has never signed in before, and when an address is locked out for too many wrong passwords or codes. Alerts carry the address, a short browser/OS label and the time, never a secret. Sending is best effort with a 3 s timeout; a down ntfy never affects logins. Treat the URL as a secret. |
 | `DOWNLOAD_MIN_FREE_GB` | `5` | Space downloads always leave free on the data disk. New downloads are refused, and running ones stopped, rather than go below it. |
 | `WHISPER_PATH` | `whisper-cli` | whisper.cpp command used for live captions (built into the Docker image). |
 | `WHISPER_MODEL` | `/opt/whisper/ggml-base.en.bin` | Speech model for live captions. CC is hidden when this file is missing. |
 | `WHISPER_THREADS` | all CPUs but one | CPU threads whisper uses (one is left for streaming). |
 
-With Docker Compose, put `APP_PASSWORD` and `TZ` in `.env`. Never commit `.env` or `data/`: they hold your password and your portal's MAC and serial.
+With Docker Compose, put `APP_PASSWORD`, `TZ`, (behind a proxy) `TRUST_PROXY` and (for alerts) `NTFY_URL` in `.env`. Never commit `.env` or `data/`: they hold your password and your portal's MAC and serial.
 
 ## Use
 
@@ -106,6 +108,23 @@ With Docker Compose, put `APP_PASSWORD` and `TZ` in `.env`. Never commit `.env` 
 1. Open `http://<host>:8787` in **Safari** on the iPhone. `<host>` is the server's LAN IP or hostname.
 2. Tap Share → **Add to Home Screen**. Lumen then opens full screen, like an app.
 3. If you set `APP_PASSWORD`, sign in once. The session is kept in a cookie.
+
+### Two-factor login
+
+With `APP_PASSWORD` set, the password is followed by a 6-digit code from an authenticator app (Apple Passwords, Google Authenticator, 1Password, …).
+
+- **First login:** after the password, Lumen shows a QR code and a backup key. Scan the code, or on the iPhone itself tap **Add to an authenticator app** (or copy the backup key into the app), then enter the code the app shows. Save the backup key somewhere safe: once the code is confirmed, Lumen never shows it again.
+- **Later logins:** password, then the current code. iPhone can fill the code in from Passwords.
+- Logins wait 15 minutes after 10 wrong passwords or codes from one address. Each code works once.
+- Without `APP_PASSWORD` there is no login and no second step.
+
+**Lost phone?** Reset the authenticator on the server. This signs every device out; the next login sets up a new one, so sign in right away:
+
+```bash
+npm run reset-totp                                    # from the repo
+docker compose exec -u node lumen node --disable-warning=ExperimentalWarning server/src/index.ts --reset-totp   # Docker
+```
+
 
 ### 2. Add a portal
 
@@ -153,7 +172,7 @@ Keyboard shortcuts on Live TV (desktop or iPad with a keyboard):
 
 The safest way to watch away from home is a private VPN such as [Tailscale](https://tailscale.com) or WireGuard. Install it on the server and on the iPhone, then open `http://<server-vpn-name>:8787`. The app stays off the public internet.
 
-Do **not** expose port 8787 to the internet without `APP_PASSWORD`. If you must expose it, also put an HTTPS reverse proxy in front (Caddy, Traefik or nginx). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+Do **not** expose port 8787 to the internet without `APP_PASSWORD` (which also turns on the two-factor login). If you must expose it, also put an HTTPS reverse proxy in front (Caddy, Traefik or nginx). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Troubleshooting
 
