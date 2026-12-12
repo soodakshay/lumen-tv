@@ -200,7 +200,7 @@ describe('migration', () => {
   });
 
   test('a fresh database ends at the latest user_version with the search columns', () => {
-    expect(sql.get('PRAGMA user_version')).toEqual({ user_version: 2 });
+    expect(sql.get('PRAGMA user_version')).toEqual({ user_version: 3 });
     for (const t of ['channels', 'vod_items']) {
       expect((db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name)).toContain('search');
     }
@@ -217,7 +217,7 @@ describe('migration', () => {
     first.db.close();
 
     const upgraded = await open(dir);
-    expect(upgraded.sql.get('PRAGMA user_version')).toEqual({ user_version: 2 });
+    expect(upgraded.sql.get('PRAGMA user_version')).toEqual({ user_version: 3 });
     expect(upgraded.sql.get('SELECT search FROM channels')).toEqual({ search: ' cafe ' });
     expect(upgraded.sql.get('SELECT search FROM vod_items')).toEqual({ search: ' tom and jerry ' });
 
@@ -247,7 +247,7 @@ describe('migration 2 (apostrophes)', () => {
     m.db.close();
     vi.resetModules();
     const again = await import('../src/db.ts');
-    expect(again.sql.get('PRAGMA user_version')).toEqual({ user_version: 2 });
+    expect(again.sql.get('PRAGMA user_version')).toEqual({ user_version: 3 });
     expect(again.sql.get('SELECT search FROM channels')).toEqual({ search: ' greys anatomy ' });
     expect(again.sql.get('SELECT search FROM vod_items')).toEqual({ search: ' dont look up ' });
     again.db.close();

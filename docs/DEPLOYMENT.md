@@ -140,6 +140,10 @@ TRUST_PROXY=10.0.2.2,172.16.0.0/12
 - Verify: sign in with a wrong password through the public name; the lockout then counts that client only, and a second device on another network isn't affected. The `Set-Cookie` of a successful login must end in `; Secure`.
 - Anything else on the NUC host that can reach `127.0.0.1:8787` also appears as `10.0.2.2` and could therefore set `X-Forwarded-For`. That is acceptable only because the host is single-user; don't run untrusted software there.
 
+## Sign-in alerts (ntfy)
+
+Set `NTFY_URL=https://ntfy.sh/<long-random-topic>` in `.env` (empty = off), subscribe to the topic in the ntfy app, and redeploy (`docker compose up -d`). You get a push for the first full login from a new address and when an address is locked out. Rotate the topic by changing the URL and resubscribing.
+
 ## Troubleshooting
 
 | Symptom | Likely cause |

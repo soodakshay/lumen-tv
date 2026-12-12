@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 
-const KEYS = ['PORT', 'HOST', 'DATA_DIR', 'WEB_DIST', 'APP_PASSWORD', 'FFMPEG_PATH', 'DOWNLOAD_MIN_FREE_GB', 'WHISPER_PATH', 'WHISPER_MODEL', 'WHISPER_THREADS', 'TRUST_PROXY'] as const;
+const KEYS = ['PORT', 'HOST', 'DATA_DIR', 'WEB_DIST', 'APP_PASSWORD', 'FFMPEG_PATH', 'DOWNLOAD_MIN_FREE_GB', 'WHISPER_PATH', 'WHISPER_MODEL', 'WHISPER_THREADS', 'TRUST_PROXY', 'NTFY_URL'] as const;
 const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
 const root = path.resolve(import.meta.dirname, '../..');
 
@@ -29,6 +29,7 @@ test('defaults when no env vars are set', async () => {
     webDist: path.join(root, 'web/dist'),
     appPassword: '',
     trustProxy: false,
+    ntfyUrl: '',
     ffmpegPath: 'ffmpeg',
     whisperPath: 'whisper-cli',
     whisperModel: '/opt/whisper/ggml-base.en.bin',
@@ -49,6 +50,7 @@ test('env vars override every setting (relative paths are resolved)', async () =
   process.env.WHISPER_MODEL = '/w/m.bin';
   process.env.WHISPER_THREADS = '3.7';
   process.env.TRUST_PROXY = '10.0.2.2, 172.16.0.0/12';
+  process.env.NTFY_URL = ' https://ntfy.example.com/topic ';
   const config = await loadConfig();
   expect(config).toEqual({
     port: 9000,
@@ -57,6 +59,7 @@ test('env vars override every setting (relative paths are resolved)', async () =
     webDist: path.resolve('/abs/web'),
     appPassword: 'hunter2',
     trustProxy: ['10.0.2.2', '172.16.0.0/12'],
+    ntfyUrl: 'https://ntfy.example.com/topic',
     ffmpegPath: '/usr/local/bin/ffmpeg',
     whisperPath: '/w/cli',
     whisperModel: '/w/m.bin',

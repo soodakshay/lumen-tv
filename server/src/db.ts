@@ -235,6 +235,10 @@ const MIGRATIONS: (() => void)[] = [
   },
   // 2: apostrophes are removed instead of becoming spaces ("Grey's" -> "greys"): rebuild the keys.
   rebuildSearchKeys,
+  // 3: client addresses that have completed a full login (to alert on new ones).
+  () => {
+    db.exec('CREATE TABLE IF NOT EXISTS login_ips (ip TEXT PRIMARY KEY, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL)');
+  },
 ];
 
 export function migrate() {
